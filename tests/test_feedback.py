@@ -11,6 +11,7 @@ from telegram import (
     Update,
     User,
 )
+from telegram.ext import ApplicationHandlerStop
 
 import bookclub.config as cfg
 import bookclub_bot as bot
@@ -96,7 +97,8 @@ class FeedbackTestCase(unittest.IsolatedAsyncioTestCase):
         update = self._private_update(
             self._message(body, reply_to=prompt),
         )
-        await feedback_message_handler(update, self.ctx)
+        with self.assertRaises(ApplicationHandlerStop):
+            await feedback_message_handler(update, self.ctx)
         admin_call = self.ctx.bot.send_message.call_args_list[0]
         assert admin_call.args[0] == _ADMIN_ID
         assert "Sender" in admin_call.args[1]
@@ -110,7 +112,8 @@ class FeedbackTestCase(unittest.IsolatedAsyncioTestCase):
         update = self._private_update(
             self._message("секрет", reply_to=prompt),
         )
-        await feedback_message_handler(update, self.ctx)
+        with self.assertRaises(ApplicationHandlerStop):
+            await feedback_message_handler(update, self.ctx)
         admin_text = self.ctx.bot.send_message.call_args_list[0].args[1]
         assert admin_text.startswith("Анонимный отзыв")
         assert "Sender" not in admin_text

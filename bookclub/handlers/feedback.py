@@ -18,6 +18,7 @@ from telegram import (
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
+    ApplicationHandlerStop,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -59,6 +60,11 @@ class _FeedbackReplyFilter(filters.MessageFilter):
         return bot_id is not None and message_replies_to_feedback_prompt(
             message, bot_id
         )
+
+
+class _FeedbackAlbumPhotoFilter(filters.MessageFilter):
+    def filter(self, message: Message) -> bool:
+        return message.media_group_id is not None
 
 
 def _admin_chat_id() -> int | None:
@@ -161,7 +167,7 @@ async def feedback_reply_handler(
     allowed, retry_at = db_feedback_reserve(user.id, [message.message_id], time.time())
     if not allowed:
         await _send_rate_limit_message(message.chat.id, retry_at, ctx.bot)
-        return
+        raise ApplicationHandlerStop
 
     photo_file_id = (
         max(message.photo, key=lambda photo: photo.width).file_id
@@ -177,6 +183,7 @@ async def feedback_reply_handler(
         edited=edited,
         photo_file_id=photo_file_id,
     )
+    raise ApplicationHandlerStop
 
 
 async def feedback_message_handler(
@@ -387,9 +394,10 @@ def register_feedback_handlers(app: Application) -> None:
         group=-1,
     )
     app.add_handler(CommandHandler("feedback", cmd_feedback, filters=private), group=-1)
+    album_photo = _FeedbackAlbumPhotoFilter()
     app.add_handler(
         MessageHandler(
-            private & reply_filter & filters.PHOTO & filters.UpdateType.MESSAGE,
+            private & reply_filter & filters.PHOTO & album_photo,
             feedback_album_collector,
         ),
         group=-1,

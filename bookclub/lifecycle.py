@@ -17,8 +17,7 @@ async def bot_notify_startup(app: Application) -> None:
 
     initialize_activity()
     try:
-        me = await app.bot.get_me()
-        cache_feedback_bot_id(me.id)
+        cache_feedback_bot_id(app.bot.id)
     except Exception as e:
         logger.warning("Could not cache bot user id for feedback routing: %s", e)
     try:
