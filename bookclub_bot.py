@@ -29,6 +29,7 @@ Commands:
   /delete          - Delete a book (owner/admin only)
   /discussed       - View the archive of discussed books
   /adminconsole    - Admin console: mark discussed, hide, meetings
+  /feedback        - Ask or suggest something to the admin (private chat)
   /cancel          - Cancel the current operation
 
 Implementation lives in the :mod:`bookclub` package; this module re-exports its
