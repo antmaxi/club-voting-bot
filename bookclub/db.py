@@ -230,6 +230,18 @@ def init_db() -> None:
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_add_drafts_user ON add_drafts(user_id)"
         )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS feedback_messages (
+                user_id    INTEGER NOT NULL,
+                message_id INTEGER NOT NULL,
+                timestamp  REAL NOT NULL,
+                PRIMARY KEY (user_id, message_id)
+            )
+        """)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_feedback_messages_user_time "
+            "ON feedback_messages(user_id, timestamp)"
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_votes_book_id ON votes(book_id)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_books_state "
@@ -1369,3 +1381,55 @@ def db_set_admin_setting(key: str, value: int) -> None:
     db_set_user_setting(ADMIN_USER_ID, key, value)
     if key == VOTES_USE_ATTENDANCE_KEY:
         _votes_use_attendance_cache = value == 1
+
+
+FEEDBACK_MESSAGES_PER_HOUR = 10
+FEEDBACK_RATE_WINDOW_SECONDS = 60 * 60
+
+
+def db_feedback_reserve(
+    user_id: int, message_ids: list[int], timestamp: float
+) -> tuple[bool, float | None]:
+    """Atomically count new message IDs for the hourly feedback rate limit."""
+    ids = list(dict.fromkeys(message_ids))
+    if not ids:
+        return True, None
+    cutoff = timestamp - FEEDBACK_RATE_WINDOW_SECONDS
+    with sqlite3.connect(config.DB_PATH) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            existing = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT message_id FROM feedback_messages "
+                    "WHERE user_id = ? AND message_id IN ({})".format(
+                        ",".join("?" * len(ids))
+                    ),
+                    (user_id, *ids),
+                )
+            }
+            new_ids = [message_id for message_id in ids if message_id not in existing]
+            active = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT timestamp FROM feedback_messages "
+                    "WHERE user_id = ? AND timestamp > ? ORDER BY timestamp",
+                    (user_id, cutoff),
+                )
+            ]
+            excess = len(active) + len(new_ids) - FEEDBACK_MESSAGES_PER_HOUR
+            if excess > 0:
+                retry_at = active[excess - 1] + FEEDBACK_RATE_WINDOW_SECONDS
+                conn.rollback()
+                return False, retry_at
+            if new_ids:
+                conn.executemany(
+                    "INSERT INTO feedback_messages (user_id, message_id, timestamp) "
+                    "VALUES (?, ?, ?)",
+                    [(user_id, message_id, timestamp) for message_id in new_ids],
+                )
+            conn.commit()
+            return True, None
+        except Exception:
+            conn.rollback()
+            raise

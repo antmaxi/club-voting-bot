@@ -134,6 +134,7 @@ from bookclub.handlers.edit_delete import (
     edit_value_handler,
     edit_yn_cb,
 )
+from bookclub.handlers.feedback import register_feedback_handlers
 from bookclub.handlers.misc import conv_cancel, vote_cast_cb
 from bookclub.lifecycle import bot_notify_shutdown, bot_notify_startup
 from bookclub.logging_setup import logger
@@ -265,6 +266,8 @@ def register_handlers(app: Application) -> None:
     """
     # Gate: silently block users not in the allowed chat (runs before all handlers)
     app.add_handler(TypeHandler(Update, membership_gate), group=-2)
+
+    register_feedback_handlers(app)
 
     app.add_handler(
         ConversationHandler(

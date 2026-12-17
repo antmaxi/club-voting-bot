@@ -12,9 +12,14 @@ from bookclub.notifications import recover_pending_new_book_notifications
 
 async def bot_notify_startup(app: Application) -> None:
     """Notify first admin that bot has started, and set default command menu."""
+    from bookclub.handlers.feedback import cache_feedback_bot_id
     from bookclub.membership import initialize_activity
 
     initialize_activity()
+    try:
+        cache_feedback_bot_id(app.bot.id)
+    except Exception as e:
+        logger.warning("Could not cache bot user id for feedback routing: %s", e)
     try:
         await app.bot.delete_my_commands(scope=BotCommandScopeDefault())
         await app.bot.set_my_commands(
