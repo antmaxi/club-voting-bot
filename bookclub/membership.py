@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -7,8 +8,9 @@ from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 from telegram import Update
-from telegram.error import NetworkError
+from telegram.error import NetworkError, TimedOut
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 import bookclub.config as config
@@ -20,6 +22,8 @@ from bookclub.ui import h
 MEMBERSHIP_CACHE_TTL = 300  # seconds
 MEMBERSHIP_CACHE_MAX = 4096
 ACTIVITY_WRITE_INTERVAL_SECONDS = 30
+MEMBERSHIP_LOOKUP_ATTEMPTS = 3
+MEMBERSHIP_LOOKUP_RETRY_DELAY = 0.4  # seconds between transient failures
 _membership_cache: OrderedDict[int, tuple[bool, datetime]] = OrderedDict()
 _club_user_profiles: OrderedDict[int, tuple[str, str | None]] = OrderedDict()
 _last_activity_write: datetime | None = None
@@ -122,6 +126,22 @@ def _record_non_admin_activity(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _record_activity(ctx, "last_non_admin_activity")
 
 
+def _membership_lookup_transient(exc: BaseException) -> bool:
+    """True when Telegram/httpx errors are likely transient (not auth/config)."""
+    if isinstance(exc, (NetworkError, TimedOut)):
+        return True
+    if isinstance(exc, httpx.HTTPError):
+        return True
+    seen: set[int] = set()
+    cause: BaseException | None = exc
+    while cause is not None and id(cause) not in seen:
+        seen.add(id(cause))
+        if isinstance(cause, (NetworkError, TimedOut, httpx.HTTPError)):
+            return True
+        cause = cause.__cause__ or cause.__context__
+    return False
+
+
 async def _check_membership(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     """Return True if the user is a member of ALLOWED_CHAT_ID (or no restriction set)."""
     if not config.ALLOWED_CHAT_ID:
@@ -141,23 +161,36 @@ async def _check_membership(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> b
             return allowed
         _membership_cache_evict(user_id)
 
-    try:
-        member = await ctx.bot.get_chat_member(config.ALLOWED_CHAT_ID, user_id)
-        allowed = member.status in ("member", "administrator", "creator") or (
-            member.status == "restricted"
-            and getattr(member, "is_member", False) is True
-        )
-        _cache_membership(user_id, allowed, datetime.now())
-        return allowed
-    except Exception as e:
-        # Keep failures uncached so a recovered API can admit the user immediately.
-        logger.error(
-            "Membership check failed closed for user %s in ALLOWED_CHAT_ID=%s: %s",
-            user_id,
-            config.ALLOWED_CHAT_ID,
-            e,
-        )
-        return False
+    last_exc: BaseException | None = None
+    for attempt in range(MEMBERSHIP_LOOKUP_ATTEMPTS):
+        try:
+            member = await ctx.bot.get_chat_member(config.ALLOWED_CHAT_ID, user_id)
+            allowed = member.status in ("member", "administrator", "creator") or (
+                member.status == "restricted"
+                and getattr(member, "is_member", False) is True
+            )
+            _cache_membership(user_id, allowed, datetime.now())
+            return allowed
+        except Exception as e:
+            last_exc = e
+            if (
+                _membership_lookup_transient(e)
+                and attempt + 1 < MEMBERSHIP_LOOKUP_ATTEMPTS
+            ):
+                await asyncio.sleep(MEMBERSHIP_LOOKUP_RETRY_DELAY * (attempt + 1))
+                continue
+            break
+
+    # Keep failures uncached so a recovered API can admit the user immediately.
+    assert last_exc is not None
+    log = logger.warning if _membership_lookup_transient(last_exc) else logger.error
+    log(
+        "Membership check failed closed for user %s in ALLOWED_CHAT_ID=%s: %s",
+        user_id,
+        config.ALLOWED_CHAT_ID,
+        last_exc,
+    )
+    return False
 
 
 async def membership_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

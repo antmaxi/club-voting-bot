@@ -1965,8 +1965,23 @@ class TestMembershipGate(BotHandlerTestCase):
     async def test_gate_fails_closed_on_network_error(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111
         self.ctx.bot.get_chat_member = AsyncMock(side_effect=NetworkError("timeout"))
-        result = await bot._check_membership(self.update, self.ctx)
+        with patch("bookclub.membership.asyncio.sleep", new=AsyncMock()):
+            result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
+        self.assertEqual(self.ctx.bot.get_chat_member.await_count, 3)
+
+    async def test_gate_retries_transient_connect_error(self):
+        import httpx
+
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        member = MagicMock()
+        member.status = "member"
+        self.ctx.bot.get_chat_member = AsyncMock(
+            side_effect=[httpx.ConnectError(""), member]
+        )
+        with patch("bookclub.membership.asyncio.sleep", new=AsyncMock()):
+            self.assertTrue(await bot._check_membership(self.update, self.ctx))
+        self.assertEqual(self.ctx.bot.get_chat_member.await_count, 2)
 
     async def test_gate_blocks_on_unknown_api_exception(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111
