@@ -1959,16 +1959,32 @@ class TestMembershipGate(BotHandlerTestCase):
         self.ctx.bot.get_chat_member = AsyncMock(
             side_effect=BadRequest("Chat not found")
         )
-        result = await bot._check_membership(self.update, self.ctx)
+        with self.assertLogs("bookclub.logging_setup", level="ERROR") as logs:
+            result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
+        self.assertEqual(self.ctx.bot.get_chat_member.await_count, 1)
+        self.assertTrue(
+            any("Membership check failed closed" in m for m in logs.output)
+        )
 
     async def test_gate_fails_closed_on_network_error(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111
         self.ctx.bot.get_chat_member = AsyncMock(side_effect=NetworkError("timeout"))
-        with patch("bookclub.membership.asyncio.sleep", new=AsyncMock()):
+        sleep_mock = AsyncMock()
+        with (
+            patch("bookclub.membership.asyncio.sleep", new=sleep_mock),
+            self.assertLogs("bookclub.logging_setup", level="WARNING") as logs,
+        ):
             result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
         self.assertEqual(self.ctx.bot.get_chat_member.await_count, 3)
+        self.assertEqual(
+            sleep_mock.await_args_list,
+            [call(0.4), call(0.8)],
+        )
+        self.assertTrue(
+            any("Membership check failed closed" in m for m in logs.output)
+        )
 
     async def test_gate_retries_transient_connect_error(self):
         import httpx
@@ -1979,9 +1995,11 @@ class TestMembershipGate(BotHandlerTestCase):
         self.ctx.bot.get_chat_member = AsyncMock(
             side_effect=[httpx.ConnectError(""), member]
         )
-        with patch("bookclub.membership.asyncio.sleep", new=AsyncMock()):
+        sleep_mock = AsyncMock()
+        with patch("bookclub.membership.asyncio.sleep", new=sleep_mock):
             self.assertTrue(await bot._check_membership(self.update, self.ctx))
         self.assertEqual(self.ctx.bot.get_chat_member.await_count, 2)
+        sleep_mock.assert_awaited_once_with(0.4)
 
     async def test_gate_blocks_on_unknown_api_exception(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111

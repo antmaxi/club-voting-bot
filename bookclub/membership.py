@@ -10,7 +10,7 @@ from pathlib import Path
 
 import httpx
 from telegram import Update
-from telegram.error import NetworkError, TimedOut
+from telegram.error import BadRequest, NetworkError, TimedOut
 from telegram.ext import ApplicationHandlerStop, ContextTypes
 
 import bookclub.config as config
@@ -128,7 +128,10 @@ def _record_non_admin_activity(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 def _membership_lookup_transient(exc: BaseException) -> bool:
     """True when Telegram/httpx errors are likely transient (not auth/config)."""
-    if isinstance(exc, (NetworkError, TimedOut)):
+    # BadRequest subclasses NetworkError but denotes permanent API/config rejection.
+    if isinstance(exc, BadRequest):
+        return False
+    if isinstance(exc, (TimedOut, NetworkError)):
         return True
     if isinstance(exc, httpx.HTTPError):
         return True
@@ -136,7 +139,9 @@ def _membership_lookup_transient(exc: BaseException) -> bool:
     cause: BaseException | None = exc
     while cause is not None and id(cause) not in seen:
         seen.add(id(cause))
-        if isinstance(cause, (NetworkError, TimedOut, httpx.HTTPError)):
+        if isinstance(cause, BadRequest):
+            return False
+        if isinstance(cause, (TimedOut, NetworkError, httpx.HTTPError)):
             return True
         cause = cause.__cause__ or cause.__context__
     return False
