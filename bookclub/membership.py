@@ -131,7 +131,7 @@ def _membership_lookup_transient(exc: BaseException) -> bool:
     # BadRequest subclasses NetworkError but denotes permanent API/config rejection.
     if isinstance(exc, BadRequest):
         return False
-    if isinstance(exc, (TimedOut, NetworkError)):
+    if isinstance(exc, TimedOut | NetworkError):
         return True
     if isinstance(exc, httpx.HTTPError):
         return True
@@ -141,7 +141,7 @@ def _membership_lookup_transient(exc: BaseException) -> bool:
         seen.add(id(cause))
         if isinstance(cause, BadRequest):
             return False
-        if isinstance(cause, (TimedOut, NetworkError, httpx.HTTPError)):
+        if isinstance(cause, TimedOut | NetworkError | httpx.HTTPError):
             return True
         cause = cause.__cause__ or cause.__context__
     return False
