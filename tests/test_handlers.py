@@ -23,7 +23,7 @@ from telegram import (
     Update,
     User,
 )
-from telegram.error import BadRequest, NetworkError, RetryAfter
+from telegram.error import BadRequest, NetworkError, RetryAfter, TimedOut
 from telegram.ext import ApplicationHandlerStop, ConversationHandler, InlineQueryHandler
 
 import bookclub.config as cfg
@@ -1959,14 +1959,131 @@ class TestMembershipGate(BotHandlerTestCase):
         self.ctx.bot.get_chat_member = AsyncMock(
             side_effect=BadRequest("Chat not found")
         )
-        result = await bot._check_membership(self.update, self.ctx)
+        with self.assertLogs("bookclub.logging_setup", level="ERROR") as logs:
+            result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
+        self.assertEqual(self.ctx.bot.get_chat_member.await_count, 1)
+        self.assertTrue(
+            any("Membership check failed closed" in m for m in logs.output)
+        )
 
     async def test_gate_fails_closed_on_network_error(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111
-        self.ctx.bot.get_chat_member = AsyncMock(side_effect=NetworkError("timeout"))
-        result = await bot._check_membership(self.update, self.ctx)
+        lookup = self.ctx.bot.get_chat_member = AsyncMock(
+            side_effect=[
+                NetworkError("connection lost"),
+                NetworkError("connection lost"),
+                NetworkError("still offline"),
+                MagicMock(status="member"),
+            ],
+        )
+        sleep_mock = AsyncMock()
+        with (
+            patch("bookclub.membership.asyncio.sleep", new=sleep_mock),
+            self.assertLogs("bookclub.logging_setup", level="WARNING") as logs,
+        ):
+            result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
+        self.assertEqual(lookup.await_count, 3)
+        self.assertEqual(
+            sleep_mock.await_args_list,
+            [call(0.4), call(0.8)],
+        )
+        self.assertEqual([record.levelname for record in logs.records], ["WARNING"])
+        self.assertIn("Membership check failed closed", logs.output[0])
+        self.assertIn("still offline", logs.output[0])
+
+        # Exhausting the retries must not cache a denial for the next update.
+        self.assertTrue(await bot._check_membership(self.update, self.ctx))
+        self.assertEqual(lookup.await_count, 4)
+
+    async def test_gate_retries_transient_connect_error(self):
+        import httpx
+
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        member = MagicMock()
+        member.status = "member"
+        self.ctx.bot.get_chat_member = AsyncMock(
+            side_effect=[httpx.ConnectError(""), member]
+        )
+        sleep_mock = AsyncMock()
+        with patch("bookclub.membership.asyncio.sleep", new=sleep_mock):
+            self.assertTrue(await bot._check_membership(self.update, self.ctx))
+        self.assertEqual(self.ctx.bot.get_chat_member.await_count, 2)
+        sleep_mock.assert_awaited_once_with(0.4)
+
+    async def test_gate_retries_wrapped_transport_errors(self):
+        import httpx
+
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        for link in ("__cause__", "__context__"):
+            with self.subTest(link=link):
+                bot._membership_cache.clear()
+                error = RuntimeError("Telegram request failed")
+                setattr(error, link, httpx.ConnectError("connection lost"))
+                lookup = self.ctx.bot.get_chat_member = AsyncMock(
+                    side_effect=[error, MagicMock(status="member")],
+                )
+                with (
+                    patch(
+                        "bookclub.membership.asyncio.sleep", new_callable=AsyncMock
+                    ) as sleep,
+                    self.assertNoLogs("bookclub.logging_setup", level="WARNING"),
+                ):
+                    self.assertTrue(await bot._check_membership(self.update, self.ctx))
+                self.assertEqual(
+                    lookup.await_args_list,
+                    [call(cfg.ALLOWED_CHAT_ID, self.update.effective_user.id)] * 2,
+                )
+                sleep.assert_awaited_once_with(0.4)
+
+    async def test_gate_caches_non_member_verdict_after_final_retry(self):
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        lookup = self.ctx.bot.get_chat_member = AsyncMock(
+            side_effect=[TimedOut(), TimedOut(), MagicMock(status="left")],
+        )
+        with (
+            patch("bookclub.membership.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            self.assertNoLogs("bookclub.logging_setup", level="WARNING"),
+        ):
+            self.assertFalse(await bot._check_membership(self.update, self.ctx))
+            self.assertFalse(await bot._check_membership(self.update, self.ctx))
+        self.assertEqual(lookup.await_count, 3)
+        self.assertEqual(sleep.await_args_list, [call(0.4), call(0.8)])
+
+    async def test_gate_stops_retrying_on_wrapped_bad_request(self):
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        error = RuntimeError("Telegram request rejected")
+        error.__cause__ = BadRequest("Chat not found")
+        lookup = self.ctx.bot.get_chat_member = AsyncMock(
+            side_effect=[TimedOut(), error, MagicMock(status="member")],
+        )
+        with (
+            patch("bookclub.membership.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            self.assertLogs("bookclub.logging_setup", level="WARNING") as logs,
+        ):
+            self.assertFalse(await bot._check_membership(self.update, self.ctx))
+        self.assertEqual(lookup.await_count, 2)
+        sleep.assert_awaited_once_with(0.4)
+        self.assertEqual([record.levelname for record in logs.records], ["ERROR"])
+        self.assertIn("Telegram request rejected", logs.output[0])
+
+    async def test_gate_fails_closed_on_cyclic_exception_chain(self):
+        cfg.ALLOWED_CHAT_ID = -1001111111111
+        error = RuntimeError("lookup failed")
+        cause = RuntimeError("cyclic cause")
+        error.__cause__ = cause
+        cause.__context__ = error
+        lookup = self.ctx.bot.get_chat_member = AsyncMock(side_effect=error)
+        with (
+            patch("bookclub.membership.asyncio.sleep", new_callable=AsyncMock) as sleep,
+            self.assertLogs("bookclub.logging_setup", level="ERROR"),
+        ):
+            self.assertFalse(await bot._check_membership(self.update, self.ctx))
+        lookup.assert_awaited_once_with(
+            cfg.ALLOWED_CHAT_ID, self.update.effective_user.id
+        )
+        sleep.assert_not_awaited()
 
     async def test_gate_blocks_on_unknown_api_exception(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111
