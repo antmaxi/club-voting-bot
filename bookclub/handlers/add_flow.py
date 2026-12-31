@@ -144,6 +144,21 @@ def add_next_state(current: int) -> int | None:
     return enabled[idx + 1]
 
 
+async def _fill_from_review_page(
+    update: Update, ctx: ContextTypes.DEFAULT_TYPE
+) -> None:
+    from bookclub.handlers.add import (
+        apply_llm_from_review_page,
+        fill_pages_from_review_if_missing,
+    )
+
+    await apply_llm_from_review_page(update, ctx)
+    nb_review = ctx.user_data.get("new_book") or {}
+    review_url = str(nb_review.get("review_link") or "").strip()
+    if review_url:
+        await fill_pages_from_review_if_missing(ctx, review_url)
+
+
 async def continue_add(
     update: Update,
     ctx: ContextTypes.DEFAULT_TYPE,
@@ -153,9 +168,7 @@ async def continue_add(
 ) -> int:
     note_user_edit(ctx, current)
     if current == ADDING_REVIEW:
-        from bookclub.handlers.add import apply_llm_from_review_page
-
-        await apply_llm_from_review_page(update, ctx)
+        await _fill_from_review_page(update, ctx)
     nxt = add_next_state(current)
     if nxt is None:
         return await show_add_confirm(update, ctx, edit=edit)
@@ -675,9 +688,7 @@ async def add_go_forward(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not add_field_is_set(nb, current):
         return await _nav_alert(update, ctx, "add_forward_need_value", current)
     if current == ADDING_REVIEW:
-        from bookclub.handlers.add import apply_llm_from_review_page
-
-        await apply_llm_from_review_page(update, ctx)
+        await _fill_from_review_page(update, ctx)
     nxt = add_next_state(current)
     if nxt is None:
         if current == ADDING_DESCRIPTION and not add_field_is_set(nb, current):

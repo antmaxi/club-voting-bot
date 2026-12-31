@@ -37,6 +37,10 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
         snippet = "Иметь или быть? Объем 270 страниц 1976 год"
         self.assertEqual(review_page.parse_page_count_from_catalog_text(snippet), 270)
 
+    def test_litres_obyom_yo_and_kreutzer_snippet(self):
+        snippet = "Крейцерова соната Объём 120 страниц 1891 год"
+        self.assertEqual(review_page.parse_page_count_from_catalog_text(snippet), 120)
+
     def test_english_pages(self):
         self.assertEqual(
             review_page.parse_page_count_from_catalog_text(
