@@ -368,6 +368,56 @@ class TestSuggestReviewLink(unittest.TestCase):
         self.assertIn("page count", user)
         self.assertIn("in English, the same language as the title", user)
 
+    def test_from_page_parser_fills_pages_when_llm_empty(self):
+        excerpt = "Иметь или быть? Объем 270 страниц 1976 год"
+        with (
+            patch.object(cfg, "LLM_API_KEY", "sk-test"),
+            patch.object(llm, "chat_completion", return_value="{}"),
+        ):
+            fields, error = llm.suggest_book_fields_from_page(
+                "Иметь или быть?",
+                excerpt,
+                "https://www.litres.ru/book/erih-fromm/imet-ili-byt-151724/",
+                lang="ru",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+            )
+        self.assertIsNone(error)
+        self.assertEqual(fields.get("pages"), 270)
+
+    def test_from_page_parser_does_not_override_llm_pages(self):
+        with (
+            patch.object(cfg, "LLM_API_KEY", "sk-test"),
+            patch.object(llm, "chat_completion", return_value='{"pages": 300}'),
+        ):
+            fields, error = llm.suggest_book_fields_from_page(
+                "Иметь или быть?",
+                "Объем 270 страниц",
+                "https://www.litres.ru/book/fromm/",
+                lang="ru",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+            )
+        self.assertIsNone(error)
+        self.assertEqual(fields.get("pages"), 300)
+
+    def test_from_page_parser_goodreads_pages_in_text(self):
+        excerpt = "War and Peace Paperback, 1,225 pages Leo Tolstoy"
+        with (
+            patch.object(cfg, "LLM_API_KEY", "sk-test"),
+            patch.object(llm, "chat_completion", return_value="{}"),
+        ):
+            fields, error = llm.suggest_book_fields_from_page(
+                "War and Peace",
+                excerpt,
+                "https://www.goodreads.com/book/show/158.War_and_Peace",
+                lang="en",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+            )
+        self.assertIsNone(error)
+        self.assertEqual(fields.get("pages"), 1225)
+
 
 class TestTitleLanguage(unittest.TestCase):
     def test_detects_script_and_title_words(self):

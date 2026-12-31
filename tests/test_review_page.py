@@ -32,6 +32,92 @@ class TestTitleMatch(unittest.TestCase):
         self.assertNotIn("<p>", text)
 
 
+class TestParsePageCountFromCatalogText(unittest.TestCase):
+    def test_litres_obem_stranits(self):
+        snippet = "Иметь или быть? Объем 270 страниц 1976 год"
+        self.assertEqual(review_page.parse_page_count_from_catalog_text(snippet), 270)
+
+    def test_english_pages(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                "War and Peace is a novel. 1225 pages."
+            ),
+            1225,
+        )
+
+    def test_goodreads_comma_separated_pages(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("Print length 1,225 pages"),
+            1225,
+        )
+
+    def test_goodreads_paperback_snippet(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                "The Count of Monte Cristo Paperback, 296 pages — Alexandre Dumas"
+            ),
+            296,
+        )
+
+    def test_goodreads_json_ld_number_of_pages(self):
+        html = (
+            '<script type="application/ld+json">'
+            '{"@type":"Book","name":"Example","numberOfPages":1278}'
+            "</script>"
+        )
+        self.assertEqual(review_page.parse_page_count_from_review_html(html), 1278)
+
+    def test_fetch_review_text_injects_json_ld_pages(self):
+        body = (
+            '<html><head><script type="application/ld+json">'
+            '{"@type":"Book","numberOfPages":440}'
+            "</script></head><body><p>Goodreads book page</p></body></html>"
+        )
+        with patch.object(
+            review_page,
+            "http_get",
+            return_value=("https://www.goodreads.com/book/show/1/", body),
+        ):
+            got = review_page.fetch_review_text(
+                "https://www.goodreads.com/book/show/1/"
+            )
+        self.assertIsNotNone(got)
+        assert got is not None
+        _final, text = got
+        self.assertEqual(review_page.parse_page_count_from_catalog_text(text), 440)
+
+    def test_russian_str_short(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("книга, 320 стр."), 320
+        )
+
+    def test_german_seiten(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("Der Prozess, 251 Seiten."),
+            251,
+        )
+
+    def test_rejects_too_small_or_large(self):
+        self.assertIsNone(review_page.parse_page_count_from_catalog_text("3 pages"))
+        self.assertIsNone(review_page.parse_page_count_from_catalog_text("60000 pages"))
+
+    def test_film_runtime_minutes(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                "Runtime 142 min", entity="film"
+            ),
+            142,
+        )
+        self.assertIsNone(
+            review_page.parse_page_count_from_catalog_text(
+                "Runtime 142 min", entity="book"
+            )
+        )
+
+    def test_llm_value_not_parser_job_here(self):
+        self.assertIsNone(review_page.parse_page_count_from_catalog_text(""))
+
+
 class TestHostAllowlist(unittest.TestCase):
     def test_allows_wikipedia_and_rejects_localhost(self):
         self.assertTrue(

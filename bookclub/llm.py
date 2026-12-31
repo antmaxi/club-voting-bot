@@ -24,6 +24,7 @@ from bookclub.review_page import (
     catalog_review_options,
     fetch_review_text,
     first_verified_review_url,
+    parse_page_count_from_catalog_text,
     prefers_russian_catalog,
 )
 from bookclub.ui import is_valid_url
@@ -413,7 +414,12 @@ def suggest_book_fields_from_page(
             )
         )
         raw = extract_json_object(content)
-        return normalize_suggestions(raw, enabled=frozenset(wanted)), None
+        out = normalize_suggestions(raw, enabled=frozenset(wanted))
+        if "pages" in wanted and "pages" not in out:
+            parsed = parse_page_count_from_catalog_text(page_text, entity=club_entity)
+            if parsed is not None:
+                out["pages"] = parsed
+        return out, None
     except LlmRequestError as e:
         _log_suggestion_failure(e.kind, title, e.detail)
         return {}, str(e)
