@@ -363,6 +363,7 @@ def suggest_fields_after_review(
     lang: str,
     entity: str | None = None,
     enabled_fields: frozenset[str] | None = None,
+    prefetched: tuple[str, str, int | None] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """Fill remaining /add fields from the confirmed review page when possible."""
     enabled = enabled_fields if enabled_fields is not None else ENTRY_FIELDS
@@ -371,7 +372,9 @@ def suggest_fields_after_review(
         return {}, None
     club_entity = entity or CLUB_ENTITY
     lang = suggestion_catalog_lang(title, lang)
-    fetched = fetch_review_page(review_url)
+    fetched = prefetched
+    if fetched is None:
+        fetched = fetch_review_page(review_url, entity=club_entity)
     if fetched is not None:
         _final, page_text, catalog_pages = fetched
         return suggest_book_fields_from_page(
@@ -444,12 +447,12 @@ def suggest_book_fields_from_page(
     except LlmRequestError as e:
         _log_suggestion_failure(e.kind, title, e.detail)
         if page_fallback:
-            return page_fallback, None
+            return page_fallback, str(e)
         return {}, str(e)
     except (ValueError, TypeError, json.JSONDecodeError) as e:
         _log_suggestion_failure("unusable_json", title, str(e))
         if page_fallback:
-            return page_fallback, None
+            return page_fallback, f"unusable_json: {e}"
         return {}, f"unusable_json: {e}"
 
 

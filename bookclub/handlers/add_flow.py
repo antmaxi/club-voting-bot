@@ -147,16 +147,26 @@ def add_next_state(current: int) -> int | None:
 async def _fill_from_review_page(
     update: Update, ctx: ContextTypes.DEFAULT_TYPE
 ) -> None:
+    from bookclub.config import CLUB_ENTITY
     from bookclub.handlers.add import (
         apply_llm_from_review_page,
         fill_pages_from_review_if_missing,
+        load_catalog_review_page,
     )
 
-    await apply_llm_from_review_page(update, ctx)
     nb_review = ctx.user_data.get("new_book") or {}
     review_url = str(nb_review.get("review_link") or "").strip()
+    prefetched = None
     if review_url:
-        await fill_pages_from_review_if_missing(ctx, review_url)
+        prefetched = await load_catalog_review_page(ctx, review_url, entity=CLUB_ENTITY)
+    await apply_llm_from_review_page(update, ctx, prefetched=prefetched)
+    if review_url:
+        await fill_pages_from_review_if_missing(
+            ctx,
+            review_url,
+            prefetched=prefetched,
+            use_prefetch_only=True,
+        )
 
 
 async def continue_add(
@@ -687,16 +697,19 @@ async def add_go_forward(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     if not add_field_is_set(nb, current):
         return await _nav_alert(update, ctx, "add_forward_need_value", current)
-    if current == ADDING_REVIEW:
+    review_forward = current == ADDING_REVIEW
+    if review_forward:
+        if query:
+            await query.answer()
         await _fill_from_review_page(update, ctx)
     nxt = add_next_state(current)
     if nxt is None:
         if current == ADDING_DESCRIPTION and not add_field_is_set(nb, current):
             return await _nav_alert(update, ctx, "add_forward_at_end", current)
-        if query:
+        if query and not review_forward:
             await query.answer()
         return await show_add_confirm(update, ctx, edit=bool(query))
-    if query:
+    if query and not review_forward:
         await query.answer()
     return await send_add_prompt(update, ctx, nxt, edit=bool(query))
 

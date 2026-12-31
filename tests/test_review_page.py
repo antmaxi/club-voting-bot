@@ -135,6 +135,20 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
             320,
         )
 
+    def test_fetch_review_page_film_prefers_runtime_over_book_pages(self):
+        body = (
+            "<html><body>Feature film. Runtime 142 min. "
+            "Based on a novel, 320 pages.</body></html>"
+        )
+        with patch.object(review_page, "http_get", return_value=("https://imdb.com/title/1/", body)):
+            got = review_page.fetch_review_page(
+                "https://www.imdb.com/title/tt1/", entity="film"
+            )
+        self.assertIsNotNone(got)
+        assert got is not None
+        _final, _text, count = got
+        self.assertEqual(count, 142)
+
     def test_film_runtime_minutes(self):
         self.assertEqual(
             review_page.parse_page_count_from_catalog_text(

@@ -1509,8 +1509,19 @@ class TestAddConversation(BotHandlerTestCase):
         )
         self.assertEqual(state, bot.ADDING_SOURCES)
 
+    @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
     @patch("bookclub.handlers.add.suggest_fields_after_review")
-    async def test_add_review_ai_reads_pages_from_page(self, mock_from_page):
+    async def test_add_review_ai_reads_pages_from_page(
+        self, mock_from_page, mock_load_page
+    ):
+        mock_load_page.return_value = (
+            "https://en.wikipedia.org/wiki/War_and_Peace",
+            "War and Peace novel",
+            None,
+        )
         mock_from_page.return_value = (
             {"author": "Leo Tolstoy", "pages": 1225, "fiction": True},
             None,

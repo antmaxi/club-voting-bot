@@ -89,7 +89,10 @@ def user_agent() -> str:
 
 
 def host_allowed(url: str) -> bool:
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
     if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password:
         return False
     host = (parsed.hostname or "").casefold().rstrip(".")
@@ -197,7 +200,12 @@ def http_get(
     url: str, *, timeout: float = FETCH_TIMEOUT_SECONDS
 ) -> tuple[str, str] | None:
     """GET ``url``; return (final_url, decoded body) or None."""
-    if not is_valid_url(url) or not host_allowed(url):
+    if not is_valid_url(url):
+        return None
+    try:
+        if not host_allowed(url):
+            return None
+    except ValueError:
         return None
     req = Request(
         url,
@@ -210,7 +218,10 @@ def http_get(
     try:
         with urlopen(req, timeout=timeout) as resp:
             final = str(resp.geturl() or url)
-            if not host_allowed(final):
+            try:
+                if not host_allowed(final):
+                    return None
+            except ValueError:
                 return None
             raw = resp.read(FETCH_MAX_BYTES + 1)
             charset = resp.headers.get_content_charset() or "utf-8"
@@ -231,20 +242,25 @@ def http_get(
 
 def fetch_review_page(
     url: str,
+    *,
+    entity: str = "book",
 ) -> tuple[str, str, int | None] | None:
-    """Fetch catalog page: (final_url, plain text, JSON-LD page count if any)."""
+    """Fetch catalog page: (final_url, plain text, page count or film runtime)."""
     got = http_get(url)
     if got is None:
         return None
     final, body = got
     plain = html_to_text(body)
     text = plain[:PAGE_TEXT_LIMIT]
-    json_pages = _page_count_from_json_ld(body)
-    if json_pages is None:
-        json_pages = parse_page_count_from_catalog_text(plain)
-    if not text and json_pages is None:
+    if entity == "film":
+        catalog_count = parse_page_count_from_catalog_text(plain, entity="film")
+    else:
+        catalog_count = _page_count_from_json_ld(body)
+        if catalog_count is None:
+            catalog_count = parse_page_count_from_catalog_text(plain, entity="book")
+    if not text and catalog_count is None:
         return None
-    return final, text, json_pages
+    return final, text, catalog_count
 
 
 def fetch_review_text(url: str) -> tuple[str, str] | None:
