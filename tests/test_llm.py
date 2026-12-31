@@ -401,6 +401,23 @@ class TestSuggestReviewLink(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(fields.get("pages"), 300)
 
+    def test_from_page_uses_catalog_page_count_before_text_parse(self):
+        with (
+            patch.object(cfg, "LLM_API_KEY", "sk-test"),
+            patch.object(llm, "chat_completion", return_value="{}"),
+        ):
+            fields, error = llm.suggest_book_fields_from_page(
+                "Example",
+                "No page count in visible text.",
+                "https://www.goodreads.com/book/show/1/",
+                lang="en",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+                catalog_page_count=440,
+            )
+        self.assertIsNone(error)
+        self.assertEqual(fields.get("pages"), 440)
+
     def test_from_page_parser_goodreads_pages_in_text(self):
         excerpt = "War and Peace Paperback, 1,225 pages Leo Tolstoy"
         with (

@@ -22,7 +22,7 @@ from bookclub.original_languages import (
 from bookclub.review_page import (
     CatalogHit,
     catalog_review_options,
-    fetch_review_text,
+    fetch_review_page,
     first_verified_review_url,
     parse_page_count_from_catalog_text,
     prefers_russian_catalog,
@@ -371,9 +371,9 @@ def suggest_fields_after_review(
         return {}, None
     club_entity = entity or CLUB_ENTITY
     lang = suggestion_catalog_lang(title, lang)
-    fetched = fetch_review_text(review_url)
+    fetched = fetch_review_page(review_url)
     if fetched is not None:
-        _final, page_text = fetched
+        _final, page_text, catalog_pages = fetched
         return suggest_book_fields_from_page(
             title,
             page_text,
@@ -381,6 +381,7 @@ def suggest_fields_after_review(
             lang=lang,
             entity=club_entity,
             enabled_fields=frozenset(wanted),
+            catalog_page_count=catalog_pages,
         )
     return suggest_book_fields(
         title, lang=lang, entity=club_entity, enabled_fields=frozenset(wanted)
@@ -395,6 +396,7 @@ def suggest_book_fields_from_page(
     lang: str,
     entity: str | None = None,
     enabled_fields: frozenset[str] | None = None,
+    catalog_page_count: int | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     enabled = enabled_fields if enabled_fields is not None else ENTRY_FIELDS
     wanted = _llm_wanted(enabled, drop=frozenset({"review"}))
@@ -416,9 +418,14 @@ def suggest_book_fields_from_page(
         raw = extract_json_object(content)
         out = normalize_suggestions(raw, enabled=frozenset(wanted))
         if "pages" in wanted and "pages" not in out:
-            parsed = parse_page_count_from_catalog_text(page_text, entity=club_entity)
-            if parsed is not None:
-                out["pages"] = parsed
+            if catalog_page_count is not None:
+                out["pages"] = catalog_page_count
+            else:
+                parsed = parse_page_count_from_catalog_text(
+                    page_text, entity=club_entity
+                )
+                if parsed is not None:
+                    out["pages"] = parsed
         return out, None
     except LlmRequestError as e:
         _log_suggestion_failure(e.kind, title, e.detail)

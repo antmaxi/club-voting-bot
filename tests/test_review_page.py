@@ -67,7 +67,7 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
         )
         self.assertEqual(review_page.parse_page_count_from_review_html(html), 1278)
 
-    def test_fetch_review_text_injects_json_ld_pages(self):
+    def test_fetch_review_page_returns_json_ld_separately(self):
         body = (
             '<html><head><script type="application/ld+json">'
             '{"@type":"Book","numberOfPages":440}'
@@ -78,13 +78,14 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
             "http_get",
             return_value=("https://www.goodreads.com/book/show/1/", body),
         ):
-            got = review_page.fetch_review_text(
+            got = review_page.fetch_review_page(
                 "https://www.goodreads.com/book/show/1/"
             )
         self.assertIsNotNone(got)
         assert got is not None
-        _final, text = got
-        self.assertEqual(review_page.parse_page_count_from_catalog_text(text), 440)
+        _final, text, json_pages = got
+        self.assertEqual(json_pages, 440)
+        self.assertNotIn("440 pages", text)
 
     def test_russian_str_short(self):
         self.assertEqual(
@@ -101,12 +102,47 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
         self.assertIsNone(review_page.parse_page_count_from_catalog_text("3 pages"))
         self.assertIsNone(review_page.parse_page_count_from_catalog_text("60000 pages"))
 
+    def test_plain_pages_up_to_five_digits(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("Edition, 12000 pages"),
+            12000,
+        )
+
+    def test_comma_grouped_pages_not_short_suffix(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("Print length 1,225 pages"),
+            1225,
+        )
+
+    def test_space_thousands_separator_pages(self):
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                "Print length 1\u00a0225 pages"
+            ),
+            1225,
+        )
+
+    def test_str_abbreviation_not_stroka_prefix(self):
+        self.assertIsNone(
+            review_page.parse_page_count_from_catalog_text("книга на 12000 строк")
+        )
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text("книга, 320 стр."),
+            320,
+        )
+
     def test_film_runtime_minutes(self):
         self.assertEqual(
             review_page.parse_page_count_from_catalog_text(
                 "Runtime 142 min", entity="film"
             ),
             142,
+        )
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                "Runtime 9 min", entity="film"
+            ),
+            9,
         )
         self.assertIsNone(
             review_page.parse_page_count_from_catalog_text(

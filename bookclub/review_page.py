@@ -109,16 +109,21 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_THOUSANDS_SEP = r"[,\s\u00a0\u202f]"
 _BOOK_PAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"объем\s+(\d+)\s+страниц", re.IGNORECASE),
-    re.compile(r"(\d+)\s*стр\.?", re.IGNORECASE),
+    re.compile(r"(\d+)\s*стр(?!о)(?:\.|\s|$)", re.IGNORECASE),
     re.compile(r"(\d+)\s+страниц", re.IGNORECASE),
     re.compile(r"\b(\d{1,3}(?:,\d{3})+)\s+pages?\b", re.IGNORECASE),
-    re.compile(r"\b(\d{1,4})\s+pages?\b", re.IGNORECASE),
+    re.compile(
+        rf"\b(\d{{1,3}}(?:{_THOUSANDS_SEP}\d{{3}})+)\s+pages?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![,\d])(\d{1,5})\s+pages?\b", re.IGNORECASE),
     re.compile(r"\b(\d+)\s+Seiten\b", re.IGNORECASE),
 )
 _NUMBER_OF_PAGES_JSON_RE = re.compile(r'"numberOfPages"\s*:\s*(\d+)')
-_FILM_RUNTIME_RE = re.compile(r"\b(\d{2,3})\s*min\b", re.IGNORECASE)
+_FILM_RUNTIME_RE = re.compile(r"\b(\d{1,3})\s*min\b", re.IGNORECASE)
 _BOOK_PAGE_MIN = 8
 _BOOK_PAGE_MAX = 50_000
 _FILM_RUNTIME_MIN = 1
@@ -126,7 +131,7 @@ _FILM_RUNTIME_MAX = 600
 
 
 def _page_count_digits(raw: str) -> int:
-    return int(raw.replace(",", ""))
+    return int(re.sub(r"[,\s\u00a0\u202f]", "", raw))
 
 
 def _page_count_from_json_ld(html: str) -> int | None:
@@ -224,18 +229,27 @@ def http_get(
     return final, body
 
 
-def fetch_review_text(url: str) -> tuple[str, str] | None:
-    """Fetch an allowlisted catalog page and return (final_url, plain text)."""
+def fetch_review_page(
+    url: str,
+) -> tuple[str, str, int | None] | None:
+    """Fetch catalog page: (final_url, plain text, JSON-LD page count if any)."""
     got = http_get(url)
     if got is None:
         return None
     final, body = got
     text = html_to_text(body)[:PAGE_TEXT_LIMIT]
     json_pages = _page_count_from_json_ld(body)
-    if json_pages is not None:
-        needle = f"{json_pages} pages"
-        if needle.casefold() not in text.casefold():
-            text = f"{needle}. {text}".strip() if text else needle
+    if not text and json_pages is None:
+        return None
+    return final, text, json_pages
+
+
+def fetch_review_text(url: str) -> tuple[str, str] | None:
+    """Fetch an allowlisted catalog page and return (final_url, plain text)."""
+    got = fetch_review_page(url)
+    if got is None:
+        return None
+    final, text, _json_pages = got
     if not text:
         return None
     return final, text
