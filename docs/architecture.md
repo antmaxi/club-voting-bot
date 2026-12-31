@@ -101,7 +101,7 @@ flowchart TB
 | `bookclub/db.py` | SQLite access, ranking scores, attendance surplus cache. |
 | `bookclub/notifications.py` | 5-minute delayed new-book DMs and optional group posts. |
 | `bookclub/llm.py` | OpenAI-compatible Chat Completions for `/add` field guesses. |
-| `bookclub/review_page.py` | Catalog URL lookup and fetch/verify of review pages during `/add`. |
+| `bookclub/review_page.py` | Catalog URL lookup, fetch/verify, and regex page-count parse from review HTML text during `/add`. |
 | `bookclub/config.py` | Env (`BOT_TOKEN`, `ADMIN_IDS`, `ENTRY_FIELDS`, …) and conversation-state ints. |
 | `bookclub/logging_setup.py` | Rotating file log; coalesced ERROR alerts to the main admin. |
 

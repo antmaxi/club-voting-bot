@@ -109,6 +109,71 @@ def html_to_text(html: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_THOUSANDS_SEP = r"[,\s\u00a0\u202f]"
+_BOOK_PAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"объем\s+(\d+)\s+страниц", re.IGNORECASE),
+    re.compile(r"(\d+)\s*стр(?!о)(?:\.|\s|$)", re.IGNORECASE),
+    re.compile(r"(\d+)\s+страниц", re.IGNORECASE),
+    re.compile(r"\b(\d{1,3}(?:,\d{3})+)\s+pages?\b", re.IGNORECASE),
+    re.compile(
+        rf"\b(\d{{1,3}}(?:{_THOUSANDS_SEP}\d{{3}})+)\s+pages?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?<![,\d])(\d{1,5})\s+pages?\b", re.IGNORECASE),
+    re.compile(r"\b(\d+)\s+Seiten\b", re.IGNORECASE),
+)
+_NUMBER_OF_PAGES_JSON_RE = re.compile(r'"numberOfPages"\s*:\s*(\d+)')
+_FILM_RUNTIME_RE = re.compile(r"\b(\d{1,3})\s*min\b", re.IGNORECASE)
+_BOOK_PAGE_MIN = 8
+_BOOK_PAGE_MAX = 50_000
+_FILM_RUNTIME_MIN = 1
+_FILM_RUNTIME_MAX = 600
+
+
+def _page_count_digits(raw: str) -> int:
+    return int(re.sub(r"[,\s\u00a0\u202f]", "", raw))
+
+
+def _page_count_from_json_ld(html: str) -> int | None:
+    """Goodreads and other schema.org Book pages often expose numberOfPages in JSON-LD."""
+    for match in _NUMBER_OF_PAGES_JSON_RE.finditer(html):
+        value = int(match.group(1))
+        if _BOOK_PAGE_MIN <= value <= _BOOK_PAGE_MAX:
+            return value
+    return None
+
+
+def parse_page_count_from_catalog_text(
+    text: str, *, entity: str = "book"
+) -> int | None:
+    """Extract page count (books) or runtime minutes (films) from catalog plain text."""
+    if not text or not text.strip():
+        return None
+    if entity == "film":
+        for match in _FILM_RUNTIME_RE.finditer(text):
+            value = int(match.group(1))
+            if _FILM_RUNTIME_MIN <= value <= _FILM_RUNTIME_MAX:
+                return value
+        return None
+    for pattern in _BOOK_PAGE_PATTERNS:
+        for match in pattern.finditer(text):
+            value = _page_count_digits(match.group(1))
+            if _BOOK_PAGE_MIN <= value <= _BOOK_PAGE_MAX:
+                return value
+    return None
+
+
+def parse_page_count_from_review_html(html: str, *, entity: str = "book") -> int | None:
+    """Page count from raw catalog HTML (JSON-LD first, then visible text)."""
+    if entity != "film":
+        from_ld = _page_count_from_json_ld(html)
+        if from_ld is not None:
+            return from_ld
+    return parse_page_count_from_catalog_text(
+        html_to_text(html)[:PAGE_TEXT_LIMIT], entity=entity
+    )
+
+
 def title_tokens(title: str) -> list[str]:
     words = [w.casefold() for w in _WORD_RE.findall(title)]
     return [w for w in words if len(w) >= 3 and w not in _STOP_WORDS]
@@ -164,13 +229,27 @@ def http_get(
     return final, body
 
 
-def fetch_review_text(url: str) -> tuple[str, str] | None:
-    """Fetch an allowlisted catalog page and return (final_url, plain text)."""
+def fetch_review_page(
+    url: str,
+) -> tuple[str, str, int | None] | None:
+    """Fetch catalog page: (final_url, plain text, JSON-LD page count if any)."""
     got = http_get(url)
     if got is None:
         return None
     final, body = got
     text = html_to_text(body)[:PAGE_TEXT_LIMIT]
+    json_pages = _page_count_from_json_ld(body)
+    if not text and json_pages is None:
+        return None
+    return final, text, json_pages
+
+
+def fetch_review_text(url: str) -> tuple[str, str] | None:
+    """Fetch an allowlisted catalog page and return (final_url, plain text)."""
+    got = fetch_review_page(url)
+    if got is None:
+        return None
+    final, text, _json_pages = got
     if not text:
         return None
     return final, text
