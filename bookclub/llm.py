@@ -388,6 +388,20 @@ def suggest_fields_after_review(
     )
 
 
+def _page_count_from_review_excerpt(
+    page_text: str,
+    *,
+    entity: str,
+    catalog_page_count: int | None,
+) -> dict[str, int]:
+    if catalog_page_count is not None:
+        return {"pages": catalog_page_count}
+    parsed = parse_page_count_from_catalog_text(page_text, entity=entity)
+    if parsed is not None:
+        return {"pages": parsed}
+    return {}
+
+
 def suggest_book_fields_from_page(
     title: str,
     page_text: str,
@@ -402,9 +416,16 @@ def suggest_book_fields_from_page(
     wanted = _llm_wanted(enabled, drop=frozenset({"review"}))
     if not wanted:
         return {}, None
-    if not config.llm_configured():
-        return {}, "not_configured"
     club_entity = entity or CLUB_ENTITY
+    page_fallback: dict[str, Any] = {}
+    if "pages" in wanted:
+        page_fallback = _page_count_from_review_excerpt(
+            page_text,
+            entity=club_entity,
+            catalog_page_count=catalog_page_count,
+        )
+    if not config.llm_configured():
+        return page_fallback, None
     try:
         content = chat_completion(
             _page_suggestion_messages(
@@ -417,21 +438,18 @@ def suggest_book_fields_from_page(
         )
         raw = extract_json_object(content)
         out = normalize_suggestions(raw, enabled=frozenset(wanted))
-        if "pages" in wanted and "pages" not in out:
-            if catalog_page_count is not None:
-                out["pages"] = catalog_page_count
-            else:
-                parsed = parse_page_count_from_catalog_text(
-                    page_text, entity=club_entity
-                )
-                if parsed is not None:
-                    out["pages"] = parsed
+        if "pages" in wanted and "pages" not in out and page_fallback:
+            out.update(page_fallback)
         return out, None
     except LlmRequestError as e:
         _log_suggestion_failure(e.kind, title, e.detail)
+        if page_fallback:
+            return page_fallback, None
         return {}, str(e)
     except (ValueError, TypeError, json.JSONDecodeError) as e:
         _log_suggestion_failure("unusable_json", title, str(e))
+        if page_fallback:
+            return page_fallback, None
         return {}, f"unusable_json: {e}"
 
 

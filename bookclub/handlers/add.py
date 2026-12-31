@@ -64,7 +64,7 @@ from bookclub.llm import (
 from bookclub.logging_setup import logger
 from bookclub.notifications import schedule_new_book_notifications
 from bookclub.original_languages import stored_original_language
-from bookclub.review_page import catalog_choice_dict
+from bookclub.review_page import catalog_choice_dict, fetch_review_page
 from bookclub.ui import (
     add_ai_choice_keyboard,
     add_drafts_keyboard,
@@ -313,7 +313,16 @@ async def apply_llm_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
         nb = ctx.user_data.setdefault("new_book", {})
         filled: set[str] = set()
         if len(choices) == 1:
-            filled = apply_suggestions_to_book(nb, {"review_link": choices[0].url})
+            url = choices[0].url
+            filled = apply_suggestions_to_book(nb, {"review_link": url})
+            if entry_field_enabled("pages"):
+                fetched = await asyncio.to_thread(fetch_review_page, url)
+                if fetched is not None:
+                    _final, _text, catalog_pages = fetched
+                    if catalog_pages is not None:
+                        filled |= apply_suggestions_to_book(
+                            nb, {"pages": catalog_pages}
+                        )
         elif len(choices) > 1:
             nb.pop("review_link", None)
             ctx.user_data["review_choices"] = [
@@ -331,6 +340,34 @@ async def apply_llm_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
     ctx.user_data["llm_filled_keys"] = apply_suggestions_to_book(nb, suggestions)
     if ctx.user_data["llm_filled_keys"]:
         await _send_add_status(update, tr(ctx, "add_ai_suggested"))
+
+
+async def fill_pages_from_review_if_missing(
+    ctx: ContextTypes.DEFAULT_TYPE, url: str
+) -> bool:
+    """Set draft pages from catalog HTML when still unset (AI or manual review URL)."""
+    if not entry_field_enabled("pages"):
+        return False
+    nb = ctx.user_data.get("new_book")
+    if not isinstance(nb, dict):
+        return False
+    pages = nb.get("pages")
+    if pages is not None and pages != 0:
+        return False
+    review = str(url or "").strip()
+    if not review or not is_valid_url(review):
+        return False
+    fetched = await asyncio.to_thread(fetch_review_page, review)
+    if fetched is None:
+        return False
+    _final, _text, catalog_pages = fetched
+    if catalog_pages is None:
+        return False
+    filled = apply_suggestions_to_book(nb, {"pages": catalog_pages})
+    existing = ctx.user_data.get("llm_filled_keys")
+    merged = existing if isinstance(existing, set) else set()
+    ctx.user_data["llm_filled_keys"] = merged | filled
+    return bool(filled)
 
 
 async def apply_llm_from_review_page(
@@ -371,12 +408,20 @@ async def apply_llm_from_review_page(
         return
     already = ctx.user_data.get("llm_filled_keys")
     filled_now = already if isinstance(already, set) else set()
-    preserve = {key for key in nb if key not in filled_now and key != "title"}
+    preserve = {
+        key
+        for key in nb
+        if key not in filled_now
+        and key != "title"
+        and not (key == "pages" and nb.get("pages") in (None, 0))
+    }
     newly = apply_suggestions_to_book(nb, suggestions, preserve=preserve)
-    ctx.user_data["llm_filled_keys"] = (filled_now | newly) - preserve
+    ctx.user_data["llm_filled_keys"] = filled_now | newly
     ctx.user_data["llm_extracted_review"] = url
     if newly:
         await _send_add_status(update, tr(ctx, "add_ai_suggested"))
+    if nb.get("pages") in (None, 0):
+        await fill_pages_from_review_if_missing(ctx, url)
 
 
 async def _report_llm_error(
