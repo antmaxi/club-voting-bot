@@ -383,9 +383,10 @@ def catalog_review_fetch_needed(
             except ValueError:
                 need_pages = False
     need_llm = False
-    if ctx.user_data.get("llm_add") and ctx.user_data.get(
-        "llm_extracted_review"
-    ) != str(review_url).strip():
+    if (
+        ctx.user_data.get("llm_add")
+        and ctx.user_data.get("llm_extracted_review") != str(review_url).strip()
+    ):
         remaining = frozenset(
             name
             for name in ENTRY_FIELDS
@@ -417,7 +418,7 @@ async def load_catalog_review_page(
     cached = ctx.user_data.get(_CATALOG_REVIEW_FETCH)
     if isinstance(cached, dict) and cached.get("url") == url:
         data = cached.get("data")
-        if data is None or isinstance(data, tuple):
+        if isinstance(data, tuple):
             return data
     try:
         data = await asyncio.to_thread(fetch_review_page, url, entity=entity)
@@ -464,6 +465,8 @@ async def fill_pages_from_review_if_missing(
     existing = ctx.user_data.get("llm_filled_keys")
     merged = existing if isinstance(existing, set) else set()
     ctx.user_data["llm_filled_keys"] = merged | filled
+    if filled:
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = review
     return bool(filled)
 
 
@@ -471,7 +474,9 @@ async def apply_llm_from_review_page(
     update: Update,
     ctx: ContextTypes.DEFAULT_TYPE,
     *,
-    prefetched: tuple[str, str, int | None] | None | object = REVIEW_PAGE_PREFETCH_UNSET,
+    prefetched: (
+        tuple[str, str, int | None] | None | object
+    ) = REVIEW_PAGE_PREFETCH_UNSET,
 ) -> None:
     if not ctx.user_data.get("llm_add"):
         return
@@ -501,6 +506,7 @@ async def apply_llm_from_review_page(
         title,
         url,
         lang=lang,
+        entity=CLUB_ENTITY,
         enabled_fields=remaining,
         prefetched=prefetched,
     )
@@ -521,6 +527,13 @@ async def apply_llm_from_review_page(
     newly = apply_suggestions_to_book(nb, suggestions, preserve=preserve)
     ctx.user_data["llm_filled_keys"] = filled_now | newly
     ctx.user_data["llm_extracted_review"] = url
+    if (
+        "pages" in newly
+        and isinstance(prefetched, tuple)
+        and prefetched[2] is not None
+        and nb.get("pages") == prefetched[2]
+    ):
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url
     if newly:
         await _send_add_status(update, tr(ctx, "add_ai_suggested"))
 

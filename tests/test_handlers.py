@@ -1587,6 +1587,22 @@ class TestAddConversation(BotHandlerTestCase):
             "https://www.litres.ru/book/a/",
         )
 
+    @patch("bookclub.handlers.add.fetch_review_page")
+    async def test_load_catalog_review_page_refetches_after_cached_failure(
+        self, mock_fetch
+    ):
+        from bookclub.handlers.add import (
+            _CATALOG_REVIEW_FETCH,
+            load_catalog_review_page,
+        )
+
+        url = "https://www.litres.ru/book/retry/"
+        self.ctx.user_data[_CATALOG_REVIEW_FETCH] = {"url": url, "data": None}
+        mock_fetch.return_value = (url, "Объем 200 страниц", 200)
+        got = await load_catalog_review_page(self.ctx, url, entity="book")
+        mock_fetch.assert_called_once_with(url, entity="book")
+        self.assertEqual(got, (url, "Объем 200 страниц", 200))
+
     @patch(
         "bookclub.handlers.add.fill_pages_from_review_if_missing",
         new_callable=AsyncMock,
@@ -2051,9 +2067,7 @@ class TestMembershipGate(BotHandlerTestCase):
             result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
         self.assertEqual(self.ctx.bot.get_chat_member.await_count, 1)
-        self.assertTrue(
-            any("Membership check failed closed" in m for m in logs.output)
-        )
+        self.assertTrue(any("Membership check failed closed" in m for m in logs.output))
 
     async def test_gate_fails_closed_on_network_error(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111

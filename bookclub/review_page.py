@@ -263,9 +263,9 @@ def fetch_review_page(
     return final, text, catalog_count
 
 
-def fetch_review_text(url: str) -> tuple[str, str] | None:
+def fetch_review_text(url: str, *, entity: str = "book") -> tuple[str, str] | None:
     """Fetch an allowlisted catalog page and return (final_url, plain text)."""
-    got = fetch_review_page(url)
+    got = fetch_review_page(url, entity=entity)
     if got is None:
         return None
     final, text, _json_pages = got
