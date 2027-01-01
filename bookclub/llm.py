@@ -432,7 +432,7 @@ def suggest_book_fields_from_page(
             catalog_page_count=catalog_page_count,
         )
     if not config.llm_configured():
-        return page_fallback, None
+        return page_fallback, "not_configured"
     try:
         content = chat_completion(
             _page_suggestion_messages(

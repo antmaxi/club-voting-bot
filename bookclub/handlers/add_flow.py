@@ -151,6 +151,7 @@ async def _fill_from_review_page(
     from bookclub.handlers.add import (
         _clear_llm_pages_on_review_url_change,
         apply_llm_from_review_page,
+        catalog_review_fetch_needed,
         fill_pages_from_review_if_missing,
         load_catalog_review_page,
     )
@@ -161,7 +162,10 @@ async def _fill_from_review_page(
     prefetched: tuple[str, str, int | None] | None | object = REVIEW_PAGE_PREFETCH_UNSET
     if review_url:
         _clear_llm_pages_on_review_url_change(ctx, nb_review, review_url)
-        prefetched = await load_catalog_review_page(ctx, review_url, entity=CLUB_ENTITY)
+        if catalog_review_fetch_needed(ctx, nb_review, review_url):
+            prefetched = await load_catalog_review_page(
+                ctx, review_url, entity=CLUB_ENTITY
+            )
     await apply_llm_from_review_page(update, ctx, prefetched=prefetched)
     if review_url:
         await fill_pages_from_review_if_missing(
@@ -386,9 +390,14 @@ def apply_add_draft(
         ctx.user_data["llm_extracted_review"] = extracted
     else:
         ctx.user_data.pop("llm_extracted_review", None)
-    from bookclub.handlers.add import _clear_catalog_review_state
+    from bookclub.handlers.add import _CATALOG_REVIEW_FETCH, _CATALOG_REVIEW_FILL_URL
 
-    _clear_catalog_review_state(ctx)
+    ctx.user_data.pop(_CATALOG_REVIEW_FETCH, None)
+    review_link = str(nb.get("review_link") or "").strip()
+    if review_link:
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = review_link
+    else:
+        ctx.user_data.pop(_CATALOG_REVIEW_FILL_URL, None)
     choices = usable_review_choices(payload.get("review_choices"))
     if choices:
         ctx.user_data["review_choices"] = choices

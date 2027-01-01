@@ -1546,6 +1546,48 @@ class TestAddConversation(BotHandlerTestCase):
         self.assertTrue(any("source" in t.casefold() for t in texts))
 
     @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
+    async def test_fill_from_review_skips_fetch_when_pages_set_and_no_ai(
+        self, mock_load_page
+    ):
+        from bookclub.handlers.add_flow import _fill_from_review_page
+
+        self.ctx.user_data["llm_add"] = False
+        self.ctx.user_data["new_book"] = {
+            "title": "T",
+            "review_link": "https://www.litres.ru/book/a/",
+            "pages": 120,
+        }
+        await _fill_from_review_page(self.update, self.ctx)
+        mock_load_page.assert_not_called()
+
+    async def test_apply_add_draft_restores_catalog_fill_url_from_review(self):
+        from bookclub.handlers.add import (
+            _CATALOG_REVIEW_FETCH,
+            _CATALOG_REVIEW_FILL_URL,
+        )
+        from bookclub.handlers.add_flow import apply_add_draft
+
+        dest = MagicMock()
+        dest.user_data = {_CATALOG_REVIEW_FETCH: {"url": "old", "data": ()}}
+        payload = {
+            "new_book": {
+                "title": "T",
+                "review_link": "https://www.litres.ru/book/a/",
+                "pages": 100,
+            },
+            "llm_filled_keys": ["pages"],
+        }
+        apply_add_draft(dest, payload, 9)
+        self.assertNotIn(_CATALOG_REVIEW_FETCH, dest.user_data)
+        self.assertEqual(
+            dest.user_data[_CATALOG_REVIEW_FILL_URL],
+            "https://www.litres.ru/book/a/",
+        )
+
+    @patch(
         "bookclub.handlers.add.fill_pages_from_review_if_missing",
         new_callable=AsyncMock,
     )

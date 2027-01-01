@@ -368,6 +368,33 @@ def _pages_missing(nb: dict) -> bool:
     return pages is None or pages == 0
 
 
+def catalog_review_fetch_needed(
+    ctx: ContextTypes.DEFAULT_TYPE, nb: dict, review_url: str
+) -> bool:
+    """True when leaving review step should HTTP-fetch the catalog page."""
+    if not str(review_url or "").strip():
+        return False
+    need_pages = False
+    if entry_field_enabled("pages") and _pages_missing(nb):
+        review = str(review_url).strip()
+        if review and is_valid_url(review):
+            try:
+                need_pages = host_allowed(review)
+            except ValueError:
+                need_pages = False
+    need_llm = False
+    if ctx.user_data.get("llm_add") and ctx.user_data.get(
+        "llm_extracted_review"
+    ) != str(review_url).strip():
+        remaining = frozenset(
+            name
+            for name in ENTRY_FIELDS
+            if name not in {"review", "sources"} and entry_field_enabled(name)
+        )
+        need_llm = bool(remaining)
+    return need_pages or need_llm
+
+
 def _clear_llm_pages_on_review_url_change(
     ctx: ContextTypes.DEFAULT_TYPE, nb: dict, url: str
 ) -> None:

@@ -418,6 +418,20 @@ class TestSuggestReviewLink(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(fields.get("pages"), 440)
 
+    def test_from_page_not_configured_returns_fallback_and_status(self):
+        with patch.object(cfg, "LLM_API_KEY", ""):
+            fields, error = llm.suggest_book_fields_from_page(
+                "Иметь или быть?",
+                "ignored",
+                "https://www.litres.ru/book/fromm/",
+                lang="ru",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+                catalog_page_count=270,
+            )
+        self.assertEqual(error, "not_configured")
+        self.assertEqual(fields.get("pages"), 270)
+
     def test_after_review_prefetched_none_skips_refetch(self):
         with (
             patch("bookclub.llm.fetch_review_page") as fetch,
