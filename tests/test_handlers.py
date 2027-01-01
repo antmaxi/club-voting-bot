@@ -92,7 +92,14 @@ class BotHandlerTestCase(unittest.IsolatedAsyncioTestCase):
         # Default: notifications off so /list_and_vote doesn't show opt-in prompt
         bot.db_set_user_setting(67890, "notify_new_books", 0)
 
+        self._catalog_fetch_patch = patch(
+            "bookclub.handlers.add.fetch_review_page",
+            return_value=None,
+        )
+        self._catalog_fetch_patch.start()
+
     def tearDown(self):
+        self._catalog_fetch_patch.stop()
         cfg.ALLOWED_CHAT_ID = self._orig_chat_id
         bot.ALLOWED_CHAT_ID = self._orig_chat_id
         cfg.LLM_API_KEY = self._orig_llm_key
@@ -1509,8 +1516,19 @@ class TestAddConversation(BotHandlerTestCase):
         )
         self.assertEqual(state, bot.ADDING_SOURCES)
 
+    @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
     @patch("bookclub.handlers.add.suggest_fields_after_review")
-    async def test_add_review_ai_reads_pages_from_page(self, mock_from_page):
+    async def test_add_review_ai_reads_pages_from_page(
+        self, mock_from_page, mock_load_page
+    ):
+        mock_load_page.return_value = (
+            "https://en.wikipedia.org/wiki/War_and_Peace",
+            "War and Peace novel",
+            None,
+        )
         mock_from_page.return_value = (
             {"author": "Leo Tolstoy", "pages": 1225, "fiction": True},
             None,
@@ -1533,6 +1551,99 @@ class TestAddConversation(BotHandlerTestCase):
         texts = [c[0][0] for c in self.message.reply_text.call_args_list]
         self.assertTrue(any("Reading the review page" in t for t in texts))
         self.assertTrue(any("source" in t.casefold() for t in texts))
+
+    @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
+    async def test_fill_from_review_skips_fetch_when_pages_set_and_no_ai(
+        self, mock_load_page
+    ):
+        from bookclub.handlers.add_flow import _fill_from_review_page
+
+        self.ctx.user_data["llm_add"] = False
+        self.ctx.user_data["new_book"] = {
+            "title": "T",
+            "review_link": "https://www.litres.ru/book/a/",
+            "pages": 120,
+        }
+        await _fill_from_review_page(self.update, self.ctx)
+        mock_load_page.assert_not_called()
+
+    async def test_apply_add_draft_restores_catalog_fill_url_from_review(self):
+        from bookclub.handlers.add import (
+            _CATALOG_REVIEW_FETCH,
+            _CATALOG_REVIEW_FILL_URL,
+        )
+        from bookclub.handlers.add_flow import apply_add_draft
+
+        dest = MagicMock()
+        dest.user_data = {_CATALOG_REVIEW_FETCH: {"url": "old", "data": ()}}
+        payload = {
+            "new_book": {
+                "title": "T",
+                "review_link": "https://www.litres.ru/book/a/",
+                "pages": 100,
+            },
+            "llm_filled_keys": ["pages"],
+        }
+        apply_add_draft(dest, payload, 9)
+        self.assertNotIn(_CATALOG_REVIEW_FETCH, dest.user_data)
+        self.assertEqual(
+            dest.user_data[_CATALOG_REVIEW_FILL_URL],
+            "https://www.litres.ru/book/a/",
+        )
+
+    @patch("bookclub.handlers.add.fetch_review_page")
+    async def test_load_catalog_review_page_refetches_after_cached_failure(
+        self, mock_fetch
+    ):
+        from bookclub.handlers.add import (
+            _CATALOG_REVIEW_FETCH,
+            load_catalog_review_page,
+        )
+
+        url = "https://www.litres.ru/book/retry/"
+        self.ctx.user_data[_CATALOG_REVIEW_FETCH] = {"url": url, "data": None}
+        mock_fetch.return_value = (url, "Объем 200 страниц", 200)
+        got = await load_catalog_review_page(self.ctx, url, entity="book")
+        mock_fetch.assert_called_once_with(url, entity="book")
+        self.assertEqual(got, (url, "Объем 200 страниц", 200))
+
+    @patch(
+        "bookclub.handlers.add.fill_pages_from_review_if_missing",
+        new_callable=AsyncMock,
+    )
+    @patch("bookclub.handlers.add.suggest_fields_after_review")
+    @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
+    async def test_review_url_change_keeps_llm_pages_without_catalog_count(
+        self, mock_load_page, mock_suggest, mock_fill_pages
+    ):
+        from bookclub.handlers.add import _CATALOG_REVIEW_FILL_URL
+        from bookclub.handlers.add_flow import _fill_from_review_page
+
+        url_a = "https://www.litres.ru/book/a/"
+        url_b = "https://www.litres.ru/book/b/"
+        mock_load_page.return_value = (url_b, "No parseable page count here.", None)
+        mock_suggest.return_value = ({"pages": 200}, None)
+        mock_fill_pages.return_value = False
+        self.ctx.user_data["llm_add"] = True
+        nb = {"title": "Book B", "review_link": url_b, "pages": 100}
+        self.ctx.user_data["new_book"] = nb
+        self.ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url_a
+        self.ctx.user_data["llm_filled_keys"] = {"pages"}
+
+        await _fill_from_review_page(self.update, self.ctx)
+
+        self.assertEqual(nb["pages"], 200)
+        self.assertEqual(
+            mock_suggest.call_args.kwargs.get("prefetched"),
+            (url_b, "No parseable page count here.", None),
+        )
+        mock_fill_pages.assert_called_once()
 
     async def test_add_back_from_author_returns_sources(self):
         self.ctx.user_data["new_book"] = {
@@ -1963,9 +2074,7 @@ class TestMembershipGate(BotHandlerTestCase):
             result = await bot._check_membership(self.update, self.ctx)
         self.assertFalse(result)
         self.assertEqual(self.ctx.bot.get_chat_member.await_count, 1)
-        self.assertTrue(
-            any("Membership check failed closed" in m for m in logs.output)
-        )
+        self.assertTrue(any("Membership check failed closed" in m for m in logs.output))
 
     async def test_gate_fails_closed_on_network_error(self):
         cfg.ALLOWED_CHAT_ID = -1001111111111

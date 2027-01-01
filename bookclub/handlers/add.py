@@ -23,6 +23,7 @@ from bookclub.config import (
     ADDING_START,
     ADDING_TITLE,
     ADDING_TITLE_CONFIRM,
+    CLUB_ENTITY,
     ENTRY_FIELDS,
     entry_field_enabled,
     llm_configured,
@@ -53,6 +54,7 @@ from bookclub.handlers.add_flow import (
 )
 from bookclub.i18n import PM, get_lang, tr
 from bookclub.llm import (
+    REVIEW_PAGE_PREFETCH_UNSET,
     apply_suggestions_to_book,
     llm_error_kind_i18n_key,
     split_llm_error,
@@ -64,7 +66,11 @@ from bookclub.llm import (
 from bookclub.logging_setup import logger
 from bookclub.notifications import schedule_new_book_notifications
 from bookclub.original_languages import stored_original_language
-from bookclub.review_page import catalog_choice_dict
+from bookclub.review_page import (
+    catalog_choice_dict,
+    fetch_review_page,
+    host_allowed,
+)
 from bookclub.ui import (
     add_ai_choice_keyboard,
     add_drafts_keyboard,
@@ -100,6 +106,12 @@ def _clear_add_state(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     ctx.user_data.pop("review_choices", None)
     ctx.user_data.pop("add_draft_id", None)
     ctx.user_data.pop("add_from_start", None)
+    _clear_catalog_review_state(ctx)
+
+
+def _clear_catalog_review_state(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    ctx.user_data.pop(_CATALOG_REVIEW_FETCH, None)
+    ctx.user_data.pop(_CATALOG_REVIEW_FILL_URL, None)
 
 
 async def ask_add_start(
@@ -139,6 +151,7 @@ async def add_start_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data.pop("llm_filled_keys", None)
     ctx.user_data.pop("llm_extracted_review", None)
     ctx.user_data.pop("review_choices", None)
+    _clear_catalog_review_state(ctx)
     ctx.user_data["llm_add"] = action == "ai"
     return await send_add_prompt(update, ctx, ADDING_TITLE, edit=True)
 
@@ -223,6 +236,7 @@ async def add_title(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data.pop("llm_filled_keys", None)
     ctx.user_data.pop("llm_extracted_review", None)
     ctx.user_data.pop("review_choices", None)
+    _clear_catalog_review_state(ctx)
     lang = get_lang(ctx)
     similar = find_similar_book_titles(title)
     if similar:
@@ -313,7 +327,19 @@ async def apply_llm_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
         nb = ctx.user_data.setdefault("new_book", {})
         filled: set[str] = set()
         if len(choices) == 1:
-            filled = apply_suggestions_to_book(nb, {"review_link": choices[0].url})
+            url = choices[0].url
+            filled = apply_suggestions_to_book(nb, {"review_link": url})
+            if entry_field_enabled("pages") and _pages_missing(nb):
+                fetched = await load_catalog_review_page(
+                    ctx, url, entity=CLUB_ENTITY
+                )
+                if fetched is not None:
+                    _final, _text, catalog_pages = fetched
+                    if catalog_pages is not None:
+                        filled |= apply_suggestions_to_book(
+                            nb, {"pages": catalog_pages}
+                        )
+                        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url
         elif len(choices) > 1:
             nb.pop("review_link", None)
             ctx.user_data["review_choices"] = [
@@ -333,8 +359,124 @@ async def apply_llm_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
         await _send_add_status(update, tr(ctx, "add_ai_suggested"))
 
 
+_CATALOG_REVIEW_FETCH = "catalog_review_fetch"
+_CATALOG_REVIEW_FILL_URL = "catalog_review_fill_url"
+
+
+def _pages_missing(nb: dict) -> bool:
+    pages = nb.get("pages")
+    return pages is None or pages == 0
+
+
+def catalog_review_fetch_needed(
+    ctx: ContextTypes.DEFAULT_TYPE, nb: dict, review_url: str
+) -> bool:
+    """True when leaving review step should HTTP-fetch the catalog page."""
+    if not str(review_url or "").strip():
+        return False
+    need_pages = False
+    if entry_field_enabled("pages") and _pages_missing(nb):
+        review = str(review_url).strip()
+        if review and is_valid_url(review):
+            try:
+                need_pages = host_allowed(review)
+            except ValueError:
+                need_pages = False
+    need_llm = False
+    if (
+        ctx.user_data.get("llm_add")
+        and ctx.user_data.get("llm_extracted_review") != str(review_url).strip()
+    ):
+        remaining = frozenset(
+            name
+            for name in ENTRY_FIELDS
+            if name not in {"review", "sources"} and entry_field_enabled(name)
+        )
+        need_llm = bool(remaining)
+    return need_pages or need_llm
+
+
+def _clear_llm_pages_on_review_url_change(
+    ctx: ContextTypes.DEFAULT_TYPE, nb: dict, url: str
+) -> None:
+    prev = ctx.user_data.get(_CATALOG_REVIEW_FILL_URL)
+    if prev == url:
+        return
+    if prev is None:
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url
+        return
+    filled_keys = ctx.user_data.get("llm_filled_keys")
+    if isinstance(filled_keys, set) and "pages" in filled_keys:
+        nb.pop("pages", None)
+        filled_keys.discard("pages")
+    ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url
+
+
+async def load_catalog_review_page(
+    ctx: ContextTypes.DEFAULT_TYPE, url: str, *, entity: str
+) -> tuple[str, str, int | None] | None:
+    cached = ctx.user_data.get(_CATALOG_REVIEW_FETCH)
+    if isinstance(cached, dict) and cached.get("url") == url:
+        data = cached.get("data")
+        if isinstance(data, tuple):
+            return data
+    try:
+        data = await asyncio.to_thread(fetch_review_page, url, entity=entity)
+    except ValueError:
+        data = None
+    if data is not None:
+        ctx.user_data[_CATALOG_REVIEW_FETCH] = {"url": url, "data": data}
+    return data
+
+
+async def fill_pages_from_review_if_missing(
+    ctx: ContextTypes.DEFAULT_TYPE,
+    url: str,
+    *,
+    prefetched: tuple[str, str, int | None] | None = None,
+    use_prefetch_only: bool = False,
+) -> bool:
+    """Set draft pages from catalog HTML when still unset (AI or manual review URL)."""
+    if not entry_field_enabled("pages"):
+        return False
+    nb = ctx.user_data.get("new_book")
+    if not isinstance(nb, dict):
+        return False
+    review = str(url or "").strip()
+    if not review or not is_valid_url(review):
+        return False
+    try:
+        if not host_allowed(review):
+            return False
+    except ValueError:
+        return False
+    if not _pages_missing(nb):
+        return False
+    if use_prefetch_only or prefetched is not None:
+        fetched = prefetched
+    else:
+        fetched = await load_catalog_review_page(ctx, review, entity=CLUB_ENTITY)
+    if fetched is None:
+        return False
+    _final, _text, catalog_pages = fetched
+    if catalog_pages is None:
+        return False
+    filled = apply_suggestions_to_book(nb, {"pages": catalog_pages})
+    existing = ctx.user_data.get("llm_filled_keys")
+    merged = existing if isinstance(existing, set) else set()
+    ctx.user_data["llm_filled_keys"] = merged | filled
+    if filled:
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = review
+    return bool(filled)
+
+
 async def apply_llm_from_review_page(
-    update: Update, ctx: ContextTypes.DEFAULT_TYPE
+    update: Update,
+    ctx: ContextTypes.DEFAULT_TYPE,
+    *,
+    prefetched: (
+        tuple[str, str, int | None] | None | object
+    ) = REVIEW_PAGE_PREFETCH_UNSET,
 ) -> None:
     if not ctx.user_data.get("llm_add"):
         return
@@ -364,17 +506,34 @@ async def apply_llm_from_review_page(
         title,
         url,
         lang=lang,
+        entity=CLUB_ENTITY,
         enabled_fields=remaining,
+        prefetched=prefetched,
     )
-    if not await _report_llm_error(update, ctx, error):
+    if error:
+        await _report_llm_error(update, ctx, error)
+    if error and not suggestions:
         ctx.user_data["llm_extracted_review"] = url
         return
     already = ctx.user_data.get("llm_filled_keys")
     filled_now = already if isinstance(already, set) else set()
-    preserve = {key for key in nb if key not in filled_now and key != "title"}
+    preserve = {
+        key
+        for key in nb
+        if key not in filled_now
+        and key != "title"
+        and not (key == "pages" and nb.get("pages") in (None, 0))
+    }
     newly = apply_suggestions_to_book(nb, suggestions, preserve=preserve)
-    ctx.user_data["llm_filled_keys"] = (filled_now | newly) - preserve
+    ctx.user_data["llm_filled_keys"] = filled_now | newly
     ctx.user_data["llm_extracted_review"] = url
+    if (
+        "pages" in newly
+        and isinstance(prefetched, tuple)
+        and prefetched[2] is not None
+        and nb.get("pages") == prefetched[2]
+    ):
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url
     if newly:
         await _send_add_status(update, tr(ctx, "add_ai_suggested"))
 

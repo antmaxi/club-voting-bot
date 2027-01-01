@@ -356,6 +356,9 @@ def suggest_review_link(
     return None, error
 
 
+REVIEW_PAGE_PREFETCH_UNSET = object()
+
+
 def suggest_fields_after_review(
     title: str,
     review_url: str,
@@ -363,6 +366,7 @@ def suggest_fields_after_review(
     lang: str,
     entity: str | None = None,
     enabled_fields: frozenset[str] | None = None,
+    prefetched: tuple[str, str, int | None] | None | object = REVIEW_PAGE_PREFETCH_UNSET,
 ) -> tuple[dict[str, Any], str | None]:
     """Fill remaining /add fields from the confirmed review page when possible."""
     enabled = enabled_fields if enabled_fields is not None else ENTRY_FIELDS
@@ -371,7 +375,10 @@ def suggest_fields_after_review(
         return {}, None
     club_entity = entity or CLUB_ENTITY
     lang = suggestion_catalog_lang(title, lang)
-    fetched = fetch_review_page(review_url)
+    if prefetched is REVIEW_PAGE_PREFETCH_UNSET:
+        fetched = fetch_review_page(review_url, entity=club_entity)
+    else:
+        fetched = prefetched  # type: ignore[assignment]
     if fetched is not None:
         _final, page_text, catalog_pages = fetched
         return suggest_book_fields_from_page(
@@ -388,6 +395,20 @@ def suggest_fields_after_review(
     )
 
 
+def _page_count_from_review_excerpt(
+    page_text: str,
+    *,
+    entity: str,
+    catalog_page_count: int | None,
+) -> dict[str, int]:
+    if catalog_page_count is not None:
+        return {"pages": catalog_page_count}
+    parsed = parse_page_count_from_catalog_text(page_text, entity=entity)
+    if parsed is not None:
+        return {"pages": parsed}
+    return {}
+
+
 def suggest_book_fields_from_page(
     title: str,
     page_text: str,
@@ -402,9 +423,16 @@ def suggest_book_fields_from_page(
     wanted = _llm_wanted(enabled, drop=frozenset({"review"}))
     if not wanted:
         return {}, None
-    if not config.llm_configured():
-        return {}, "not_configured"
     club_entity = entity or CLUB_ENTITY
+    page_fallback: dict[str, Any] = {}
+    if "pages" in wanted:
+        page_fallback = _page_count_from_review_excerpt(
+            page_text,
+            entity=club_entity,
+            catalog_page_count=catalog_page_count,
+        )
+    if not config.llm_configured():
+        return page_fallback, "not_configured"
     try:
         content = chat_completion(
             _page_suggestion_messages(
@@ -417,21 +445,18 @@ def suggest_book_fields_from_page(
         )
         raw = extract_json_object(content)
         out = normalize_suggestions(raw, enabled=frozenset(wanted))
-        if "pages" in wanted and "pages" not in out:
-            if catalog_page_count is not None:
-                out["pages"] = catalog_page_count
-            else:
-                parsed = parse_page_count_from_catalog_text(
-                    page_text, entity=club_entity
-                )
-                if parsed is not None:
-                    out["pages"] = parsed
+        if "pages" in wanted and "pages" not in out and page_fallback:
+            out.update(page_fallback)
         return out, None
     except LlmRequestError as e:
         _log_suggestion_failure(e.kind, title, e.detail)
+        if page_fallback:
+            return page_fallback, str(e)
         return {}, str(e)
     except (ValueError, TypeError, json.JSONDecodeError) as e:
         _log_suggestion_failure("unusable_json", title, str(e))
+        if page_fallback:
+            return page_fallback, f"unusable_json: {e}"
         return {}, f"unusable_json: {e}"
 
 

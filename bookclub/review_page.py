@@ -89,7 +89,10 @@ def user_agent() -> str:
 
 
 def host_allowed(url: str) -> bool:
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
     if parsed.scheme not in {"http", "https"} or parsed.username or parsed.password:
         return False
     host = (parsed.hostname or "").casefold().rstrip(".")
@@ -110,17 +113,19 @@ def html_to_text(html: str) -> str:
 
 
 _THOUSANDS_SEP = r"[,\s\u00a0\u202f]"
+# Standalone 1–5 digit counts (not a substring of a longer digit run).
+_BOUNDED_PAGE_DIGITS = r"(?<!\d)(\d{1,5})(?!\d)"
 _BOOK_PAGE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"объем\s+(\d+)\s+страниц", re.IGNORECASE),
-    re.compile(r"(\d+)\s*стр(?!о)(?:\.|\s|$)", re.IGNORECASE),
-    re.compile(r"(\d+)\s+страниц", re.IGNORECASE),
+    re.compile(rf"объ[её]м\s+{_BOUNDED_PAGE_DIGITS}\s+страниц", re.IGNORECASE),
+    re.compile(rf"{_BOUNDED_PAGE_DIGITS}\s*стр(?!о)(?:\.|\s|$)", re.IGNORECASE),
+    re.compile(rf"{_BOUNDED_PAGE_DIGITS}\s+страниц", re.IGNORECASE),
     re.compile(r"\b(\d{1,3}(?:,\d{3})+)\s+pages?\b", re.IGNORECASE),
     re.compile(
         rf"\b(\d{{1,3}}(?:{_THOUSANDS_SEP}\d{{3}})+)\s+pages?\b",
         re.IGNORECASE,
     ),
-    re.compile(r"(?<![,\d])(\d{1,5})\s+pages?\b", re.IGNORECASE),
-    re.compile(r"\b(\d+)\s+Seiten\b", re.IGNORECASE),
+    re.compile(rf"(?<![,\d]){_BOUNDED_PAGE_DIGITS}\s+pages?\b", re.IGNORECASE),
+    re.compile(rf"\b{_BOUNDED_PAGE_DIGITS}\s+Seiten\b", re.IGNORECASE),
 )
 _NUMBER_OF_PAGES_JSON_RE = re.compile(r'"numberOfPages"\s*:\s*(\d+)')
 _FILM_RUNTIME_RE = re.compile(r"\b(\d{1,3})\s*min\b", re.IGNORECASE)
@@ -150,16 +155,19 @@ def parse_page_count_from_catalog_text(
     if not text or not text.strip():
         return None
     if entity == "film":
-        for match in _FILM_RUNTIME_RE.finditer(text):
+        match = _FILM_RUNTIME_RE.search(text)
+        if match:
             value = int(match.group(1))
             if _FILM_RUNTIME_MIN <= value <= _FILM_RUNTIME_MAX:
                 return value
         return None
     for pattern in _BOOK_PAGE_PATTERNS:
-        for match in pattern.finditer(text):
-            value = _page_count_digits(match.group(1))
-            if _BOOK_PAGE_MIN <= value <= _BOOK_PAGE_MAX:
-                return value
+        match = pattern.search(text)
+        if not match:
+            continue
+        value = _page_count_digits(match.group(1))
+        if _BOOK_PAGE_MIN <= value <= _BOOK_PAGE_MAX:
+            return value
     return None
 
 
@@ -197,7 +205,12 @@ def http_get(
     url: str, *, timeout: float = FETCH_TIMEOUT_SECONDS
 ) -> tuple[str, str] | None:
     """GET ``url``; return (final_url, decoded body) or None."""
-    if not is_valid_url(url) or not host_allowed(url):
+    if not is_valid_url(url):
+        return None
+    try:
+        if not host_allowed(url):
+            return None
+    except ValueError:
         return None
     req = Request(
         url,
@@ -210,7 +223,10 @@ def http_get(
     try:
         with urlopen(req, timeout=timeout) as resp:
             final = str(resp.geturl() or url)
-            if not host_allowed(final):
+            try:
+                if not host_allowed(final):
+                    return None
+            except ValueError:
                 return None
             raw = resp.read(FETCH_MAX_BYTES + 1)
             charset = resp.headers.get_content_charset() or "utf-8"
@@ -231,22 +247,30 @@ def http_get(
 
 def fetch_review_page(
     url: str,
+    *,
+    entity: str = "book",
 ) -> tuple[str, str, int | None] | None:
-    """Fetch catalog page: (final_url, plain text, JSON-LD page count if any)."""
+    """Fetch catalog page: (final_url, plain text, page count or film runtime)."""
     got = http_get(url)
     if got is None:
         return None
     final, body = got
-    text = html_to_text(body)[:PAGE_TEXT_LIMIT]
-    json_pages = _page_count_from_json_ld(body)
-    if not text and json_pages is None:
+    plain = html_to_text(body)
+    text = plain[:PAGE_TEXT_LIMIT]
+    if entity == "film":
+        catalog_count = parse_page_count_from_catalog_text(plain, entity="film")
+    else:
+        catalog_count = _page_count_from_json_ld(body)
+        if catalog_count is None:
+            catalog_count = parse_page_count_from_catalog_text(plain, entity="book")
+    if not text and catalog_count is None:
         return None
-    return final, text, json_pages
+    return final, text, catalog_count
 
 
-def fetch_review_text(url: str) -> tuple[str, str] | None:
+def fetch_review_text(url: str, *, entity: str = "book") -> tuple[str, str] | None:
     """Fetch an allowlisted catalog page and return (final_url, plain text)."""
-    got = fetch_review_page(url)
+    got = fetch_review_page(url, entity=entity)
     if got is None:
         return None
     final, text, _json_pages = got

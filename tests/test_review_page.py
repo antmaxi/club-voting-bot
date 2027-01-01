@@ -37,6 +37,10 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
         snippet = "Иметь или быть? Объем 270 страниц 1976 год"
         self.assertEqual(review_page.parse_page_count_from_catalog_text(snippet), 270)
 
+    def test_litres_obyom_yo_and_kreutzer_snippet(self):
+        snippet = "Крейцерова соната Объём 120 страниц 1891 год"
+        self.assertEqual(review_page.parse_page_count_from_catalog_text(snippet), 120)
+
     def test_english_pages(self):
         self.assertEqual(
             review_page.parse_page_count_from_catalog_text(
@@ -131,6 +135,20 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
             320,
         )
 
+    def test_fetch_review_page_film_prefers_runtime_over_book_pages(self):
+        body = (
+            "<html><body>Feature film. Runtime 142 min. "
+            "Based on a novel, 320 pages.</body></html>"
+        )
+        with patch.object(review_page, "http_get", return_value=("https://imdb.com/title/1/", body)):
+            got = review_page.fetch_review_page(
+                "https://www.imdb.com/title/tt1/", entity="film"
+            )
+        self.assertIsNotNone(got)
+        assert got is not None
+        _final, _text, count = got
+        self.assertEqual(count, 142)
+
     def test_film_runtime_minutes(self):
         self.assertEqual(
             review_page.parse_page_count_from_catalog_text(
@@ -149,6 +167,32 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
                 "Runtime 142 min", entity="book"
             )
         )
+
+    def test_pages_not_parsed_from_long_digit_run(self):
+        self.assertIsNone(
+            review_page.parse_page_count_from_catalog_text(
+                "id 12345678901234567890 pages"
+            )
+        )
+
+    def test_pages_after_long_digit_run(self):
+        noise = "9" * 80
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                f"catalog {noise} Объём 120 страниц"
+            ),
+            120,
+        )
+
+    def test_pages_beyond_page_text_limit_window_in_full_plain(self):
+        tail = " War and Peace. 1225 pages."
+        pad = "x" * (review_page.PAGE_TEXT_LIMIT + 500)
+        plain = pad + tail
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(plain),
+            1225,
+        )
+        self.assertGreater(len(plain), review_page.PAGE_TEXT_LIMIT)
 
     def test_llm_value_not_parser_job_here(self):
         self.assertIsNone(review_page.parse_page_count_from_catalog_text(""))

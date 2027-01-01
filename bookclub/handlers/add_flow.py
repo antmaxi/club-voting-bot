@@ -144,6 +144,38 @@ def add_next_state(current: int) -> int | None:
     return enabled[idx + 1]
 
 
+async def _fill_from_review_page(
+    update: Update, ctx: ContextTypes.DEFAULT_TYPE
+) -> None:
+    from bookclub.config import CLUB_ENTITY
+    from bookclub.handlers.add import (
+        _clear_llm_pages_on_review_url_change,
+        apply_llm_from_review_page,
+        catalog_review_fetch_needed,
+        fill_pages_from_review_if_missing,
+        load_catalog_review_page,
+    )
+    from bookclub.llm import REVIEW_PAGE_PREFETCH_UNSET
+
+    nb_review = ctx.user_data.setdefault("new_book", {})
+    review_url = str(nb_review.get("review_link") or "").strip()
+    prefetched: tuple[str, str, int | None] | None | object = REVIEW_PAGE_PREFETCH_UNSET
+    if review_url:
+        _clear_llm_pages_on_review_url_change(ctx, nb_review, review_url)
+        if catalog_review_fetch_needed(ctx, nb_review, review_url):
+            prefetched = await load_catalog_review_page(
+                ctx, review_url, entity=CLUB_ENTITY
+            )
+    await apply_llm_from_review_page(update, ctx, prefetched=prefetched)
+    if review_url:
+        await fill_pages_from_review_if_missing(
+            ctx,
+            review_url,
+            prefetched=prefetched if prefetched is not REVIEW_PAGE_PREFETCH_UNSET else None,
+            use_prefetch_only=True,
+        )
+
+
 async def continue_add(
     update: Update,
     ctx: ContextTypes.DEFAULT_TYPE,
@@ -153,9 +185,7 @@ async def continue_add(
 ) -> int:
     note_user_edit(ctx, current)
     if current == ADDING_REVIEW:
-        from bookclub.handlers.add import apply_llm_from_review_page
-
-        await apply_llm_from_review_page(update, ctx)
+        await _fill_from_review_page(update, ctx)
     nxt = add_next_state(current)
     if nxt is None:
         return await show_add_confirm(update, ctx, edit=edit)
@@ -358,6 +388,16 @@ def apply_add_draft(
     extracted = payload.get("llm_extracted_review")
     if extracted:
         ctx.user_data["llm_extracted_review"] = extracted
+    else:
+        ctx.user_data.pop("llm_extracted_review", None)
+    from bookclub.handlers.add import _CATALOG_REVIEW_FETCH, _CATALOG_REVIEW_FILL_URL
+
+    ctx.user_data.pop(_CATALOG_REVIEW_FETCH, None)
+    review_link = str(nb.get("review_link") or "").strip()
+    if review_link:
+        ctx.user_data[_CATALOG_REVIEW_FILL_URL] = review_link
+    else:
+        ctx.user_data.pop(_CATALOG_REVIEW_FILL_URL, None)
     choices = usable_review_choices(payload.get("review_choices"))
     if choices:
         ctx.user_data["review_choices"] = choices
@@ -674,18 +714,19 @@ async def add_go_forward(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     query = update.callback_query
     if not add_field_is_set(nb, current):
         return await _nav_alert(update, ctx, "add_forward_need_value", current)
-    if current == ADDING_REVIEW:
-        from bookclub.handlers.add import apply_llm_from_review_page
-
-        await apply_llm_from_review_page(update, ctx)
+    review_forward = current == ADDING_REVIEW
+    if review_forward:
+        if query:
+            await query.answer()
+        await _fill_from_review_page(update, ctx)
     nxt = add_next_state(current)
     if nxt is None:
         if current == ADDING_DESCRIPTION and not add_field_is_set(nb, current):
             return await _nav_alert(update, ctx, "add_forward_at_end", current)
-        if query:
+        if query and not review_forward:
             await query.answer()
         return await show_add_confirm(update, ctx, edit=bool(query))
-    if query:
+    if query and not review_forward:
         await query.answer()
     return await send_add_prompt(update, ctx, nxt, edit=bool(query))
 

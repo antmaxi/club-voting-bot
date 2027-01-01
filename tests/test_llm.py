@@ -418,6 +418,36 @@ class TestSuggestReviewLink(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(fields.get("pages"), 440)
 
+    def test_from_page_not_configured_returns_fallback_and_status(self):
+        with patch.object(cfg, "LLM_API_KEY", ""):
+            fields, error = llm.suggest_book_fields_from_page(
+                "Иметь или быть?",
+                "ignored",
+                "https://www.litres.ru/book/fromm/",
+                lang="ru",
+                entity="book",
+                enabled_fields=frozenset({"pages"}),
+                catalog_page_count=270,
+            )
+        self.assertEqual(error, "not_configured")
+        self.assertEqual(fields.get("pages"), 270)
+
+    def test_after_review_prefetched_none_skips_refetch(self):
+        with (
+            patch("bookclub.llm.fetch_review_page") as fetch,
+            patch.object(llm, "suggest_book_fields", return_value=({}, None)) as fallback,
+        ):
+            fetch.side_effect = AssertionError("should not refetch")
+            llm.suggest_fields_after_review(
+                "War and Peace",
+                "https://en.wikipedia.org/wiki/War_and_Peace",
+                lang="en",
+                enabled_fields=frozenset({"author"}),
+                prefetched=None,
+            )
+        fallback.assert_called_once()
+        fetch.assert_not_called()
+
     def test_from_page_parser_goodreads_pages_in_text(self):
         excerpt = "War and Peace Paperback, 1,225 pages Leo Tolstoy"
         with (
