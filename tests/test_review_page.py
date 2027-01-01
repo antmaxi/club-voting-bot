@@ -168,6 +168,32 @@ class TestParsePageCountFromCatalogText(unittest.TestCase):
             )
         )
 
+    def test_pages_not_parsed_from_long_digit_run(self):
+        self.assertIsNone(
+            review_page.parse_page_count_from_catalog_text(
+                "id 12345678901234567890 pages"
+            )
+        )
+
+    def test_pages_after_long_digit_run(self):
+        noise = "9" * 80
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(
+                f"catalog {noise} Объём 120 страниц"
+            ),
+            120,
+        )
+
+    def test_pages_beyond_page_text_limit_window_in_full_plain(self):
+        tail = " War and Peace. 1225 pages."
+        pad = "x" * (review_page.PAGE_TEXT_LIMIT + 500)
+        plain = pad + tail
+        self.assertEqual(
+            review_page.parse_page_count_from_catalog_text(plain),
+            1225,
+        )
+        self.assertGreater(len(plain), review_page.PAGE_TEXT_LIMIT)
+
     def test_llm_value_not_parser_job_here(self):
         self.assertIsNone(review_page.parse_page_count_from_catalog_text(""))
 

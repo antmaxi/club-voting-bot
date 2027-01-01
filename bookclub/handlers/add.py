@@ -330,8 +330,8 @@ async def apply_llm_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
             url = choices[0].url
             filled = apply_suggestions_to_book(nb, {"review_link": url})
             if entry_field_enabled("pages") and _pages_missing(nb):
-                fetched = await asyncio.to_thread(
-                    fetch_review_page, url, entity=CLUB_ENTITY
+                fetched = await load_catalog_review_page(
+                    ctx, url, entity=CLUB_ENTITY
                 )
                 if fetched is not None:
                     _final, _text, catalog_pages = fetched

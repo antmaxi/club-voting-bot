@@ -92,7 +92,14 @@ class BotHandlerTestCase(unittest.IsolatedAsyncioTestCase):
         # Default: notifications off so /list_and_vote doesn't show opt-in prompt
         bot.db_set_user_setting(67890, "notify_new_books", 0)
 
+        self._catalog_fetch_patch = patch(
+            "bookclub.handlers.add.fetch_review_page",
+            return_value=None,
+        )
+        self._catalog_fetch_patch.start()
+
     def tearDown(self):
+        self._catalog_fetch_patch.stop()
         cfg.ALLOWED_CHAT_ID = self._orig_chat_id
         bot.ALLOWED_CHAT_ID = self._orig_chat_id
         cfg.LLM_API_KEY = self._orig_llm_key
