@@ -1545,6 +1545,41 @@ class TestAddConversation(BotHandlerTestCase):
         self.assertTrue(any("Reading the review page" in t for t in texts))
         self.assertTrue(any("source" in t.casefold() for t in texts))
 
+    @patch(
+        "bookclub.handlers.add.fill_pages_from_review_if_missing",
+        new_callable=AsyncMock,
+    )
+    @patch("bookclub.handlers.add.suggest_fields_after_review")
+    @patch(
+        "bookclub.handlers.add.load_catalog_review_page",
+        new_callable=AsyncMock,
+    )
+    async def test_review_url_change_keeps_llm_pages_without_catalog_count(
+        self, mock_load_page, mock_suggest, mock_fill_pages
+    ):
+        from bookclub.handlers.add import _CATALOG_REVIEW_FILL_URL
+        from bookclub.handlers.add_flow import _fill_from_review_page
+
+        url_a = "https://www.litres.ru/book/a/"
+        url_b = "https://www.litres.ru/book/b/"
+        mock_load_page.return_value = (url_b, "No parseable page count here.", None)
+        mock_suggest.return_value = ({"pages": 200}, None)
+        mock_fill_pages.return_value = False
+        self.ctx.user_data["llm_add"] = True
+        nb = {"title": "Book B", "review_link": url_b, "pages": 100}
+        self.ctx.user_data["new_book"] = nb
+        self.ctx.user_data[_CATALOG_REVIEW_FILL_URL] = url_a
+        self.ctx.user_data["llm_filled_keys"] = {"pages"}
+
+        await _fill_from_review_page(self.update, self.ctx)
+
+        self.assertEqual(nb["pages"], 200)
+        self.assertEqual(
+            mock_suggest.call_args.kwargs.get("prefetched"),
+            (url_b, "No parseable page count here.", None),
+        )
+        mock_fill_pages.assert_called_once()
+
     async def test_add_back_from_author_returns_sources(self):
         self.ctx.user_data["new_book"] = {
             "title": "T",

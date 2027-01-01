@@ -356,6 +356,9 @@ def suggest_review_link(
     return None, error
 
 
+REVIEW_PAGE_PREFETCH_UNSET = object()
+
+
 def suggest_fields_after_review(
     title: str,
     review_url: str,
@@ -363,7 +366,7 @@ def suggest_fields_after_review(
     lang: str,
     entity: str | None = None,
     enabled_fields: frozenset[str] | None = None,
-    prefetched: tuple[str, str, int | None] | None = None,
+    prefetched: tuple[str, str, int | None] | None | object = REVIEW_PAGE_PREFETCH_UNSET,
 ) -> tuple[dict[str, Any], str | None]:
     """Fill remaining /add fields from the confirmed review page when possible."""
     enabled = enabled_fields if enabled_fields is not None else ENTRY_FIELDS
@@ -372,9 +375,10 @@ def suggest_fields_after_review(
         return {}, None
     club_entity = entity or CLUB_ENTITY
     lang = suggestion_catalog_lang(title, lang)
-    fetched = prefetched
-    if fetched is None:
+    if prefetched is REVIEW_PAGE_PREFETCH_UNSET:
         fetched = fetch_review_page(review_url, entity=club_entity)
+    else:
+        fetched = prefetched  # type: ignore[assignment]
     if fetched is not None:
         _final, page_text, catalog_pages = fetched
         return suggest_book_fields_from_page(
